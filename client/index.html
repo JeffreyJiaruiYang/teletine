@@ -1,0 +1,566 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>吊坠</title>
+<style>
+  /* ===== 尺寸：只改这两个数 ===== */
+  :root { --w: 420px; --wave-h: 200px; }
+
+  @font-face { font-family: "IM Fell English"; src: url("/static/fonts/IMFellEnglish-Regular.ttf"); }
+  @font-face { font-family: "Libre Caslon Text"; src: url("/static/fonts/LibreCaslonText.ttf"); }
+  @font-face { font-family: "Courier Prime"; src: url("/static/fonts/CourierPrime-Regular.ttf"); }
+
+  :root {
+    color-scheme: light dark;
+    --paper: #f6f5f1; --card: #ffffff; --line: #dedcd5;
+    --ink: #1d1d1b; --muted: #6b6a66;
+    --accent: #7c5cff;                   /* 紫色 */
+    --accent-soft: rgba(124, 92, 255, .14);
+    --grain: url("/static/grain.png");
+    --serif: "Libre Caslon Text", Georgia, "Noto Serif SC", "Songti SC", SimSun, serif;
+    --head: "IM Fell English", Georgia, "Noto Serif SC", SimSun, serif;
+    --type: "Courier Prime", "Courier New", Consolas, monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --paper: #141218; --card: #1d1a22; --line: #34303c;
+      --ink: #ece8f2; --muted: #9a93a6;
+      --accent: #a78bfa; --accent-soft: rgba(167, 139, 250, .16);
+      --grain: url("/static/grain-dark.png");
+    }
+  }
+
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; min-height: 100vh; display: grid; place-items: center;
+    background: var(--paper) var(--grain); color: var(--ink); font-family: var(--serif);
+  }
+  .card {
+    width: var(--w); max-width: 100vw; background: var(--card) var(--grain);
+    border: 1px solid var(--line); border-radius: 4px; overflow: hidden;
+  }
+  header { display: flex; align-items: baseline; justify-content: space-between; padding: 14px 16px 6px; }
+  h1 { margin: 0; font: 400 22px var(--head); letter-spacing: .02em; }
+  .state { font: 12px var(--type); color: var(--muted); }
+  .state b { color: var(--accent); font-weight: 400; }
+  canvas { display: block; width: 100%; height: var(--wave-h); }
+  .meta {
+    display: flex; justify-content: space-between; padding: 6px 16px 10px;
+    font: 11px var(--type); color: var(--muted); letter-spacing: .08em; text-transform: uppercase;
+    border-bottom: 1px solid var(--line);
+  }
+  .heard { padding: 8px 16px; min-height: 36px; font-size: 13px; color: var(--muted); border-bottom: 1px solid var(--line); }
+  .heard b { color: var(--accent); font-weight: 400; }
+  .tabs { display: flex; border-bottom: 1px solid var(--line); }
+  .tabs button {
+    flex: 1; padding: 9px 0; border: 0; background: none; color: var(--muted); cursor: pointer;
+    font: 12px var(--type); letter-spacing: .08em;
+  }
+  .tabs button.on { color: var(--ink); box-shadow: inset 0 -2px 0 var(--accent); }
+  /* 日历：每天一个圈，完成几个任务就套几圈（最多 3 圈），记录越多底色越深 —— 每一天都留下一圈 */
+  .cal-head { display: flex; justify-content: space-between; align-items: center; padding: 4px 16px 6px; font: 12px var(--type); color: var(--muted); }
+  .cal-head button { border: 0; background: none; color: var(--muted); cursor: pointer; font: 14px var(--type); padding: 2px 8px; }
+  .cal { display: grid; grid-template-columns: repeat(7, 1fr); gap: 2px; padding: 0 12px; }
+  .cal .wd { text-align: center; font: 10px var(--type); color: var(--muted); padding-bottom: 2px; }
+  .cal .d { height: 32px; display: grid; place-items: center; cursor: pointer; border-radius: 3px; }
+  .cal .d.sel { background: var(--accent-soft); }
+  .cal .d .c {
+    width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center;
+    font: 11px var(--type); color: var(--muted);
+  }
+  .cal .d.today .c { color: var(--ink); font-weight: 700; }
+  .cal .d.out { visibility: hidden; }
+  .day-list { padding: 6px 0 4px; }
+  .goal { padding: 6px 16px; font-size: 13px; }
+  .goal .bar { display: grid; grid-template-columns: repeat(28, 1fr); gap: 2px; margin-top: 4px; }
+  .goal .bar i { height: 8px; border-radius: 1px; background: var(--line); }
+  .goal .bar i.on { background: var(--accent); }
+  .goal small { font: 11px var(--type); color: var(--muted); margin-left: 6px; }
+  #list { height: 240px; overflow-y: auto; padding: 6px 0; }
+  .it { display: grid; grid-template-columns: 18px 1fr 18px; gap: 8px; align-items: start; padding: 6px 16px; font-size: 14px; line-height: 1.5; }
+  .it.done span { color: var(--muted); text-decoration: line-through; }
+  .it.fresh { background: var(--accent-soft); }
+  .it small { display: block; font: 11px var(--type); color: var(--accent); }
+  .it input { accent-color: var(--accent); margin-top: 5px; }
+  .it .x { border: 0; background: none; color: var(--muted); cursor: pointer; opacity: .4; font-size: 14px; }
+  .it .x:hover, .it .ed:hover { opacity: 1; }
+  .it .ed { border: 0; background: none; color: var(--muted); cursor: pointer; opacity: .4; font-size: 13px; padding: 0; }
+  .it.has-ed { grid-template-columns: 18px 1fr 16px 18px; }
+  .it.log.has-ed { grid-template-columns: 42px 1fr 16px 18px; }
+  .edit { padding: 8px 16px 10px; background: var(--accent-soft); display: grid; gap: 6px; }
+  .edit textarea, .edit input, .edit select {
+    width: 100%; font: 13px var(--serif); color: var(--ink); background: var(--card);
+    border: 1px solid var(--line); border-radius: 3px; padding: 5px 7px;
+  }
+  .edit textarea { resize: vertical; min-height: 52px; }
+  .edit .r { display: flex; gap: 6px; }
+  .edit .r > * { flex: 1; }
+  .edit button { border: 1px solid var(--accent); background: none; color: var(--accent); border-radius: 3px; padding: 4px 12px; font: 12px var(--type); cursor: pointer; }
+  .edit button.save { background: var(--accent); color: var(--card); }
+  .tag { font: 10px var(--type); color: var(--accent); border: 1px solid var(--accent); border-radius: 2px; padding: 0 4px; margin-left: 6px; }
+  .day { padding: 10px 16px 2px; font: 11px var(--type); color: var(--muted); letter-spacing: .08em; }
+  .it .t { font: 11px var(--type); color: var(--muted); padding-top: 3px; }
+  .it.log { grid-template-columns: 42px 1fr 18px; }
+  .ok { color: var(--accent); }
+  .it.said { grid-template-columns: 58px 1fr; }
+  .it.other span { color: var(--muted); }
+  .it .why { font: 10px var(--type); color: var(--muted); margin-left: 6px; }
+  .auto { font: 10px var(--type); color: var(--muted); margin-left: 6px; }
+  .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); margin: 9px 0 0 5px; }
+  .voice { display: flex; justify-content: space-between; align-items: center; padding: 8px 16px; border-top: 1px solid var(--line); font: 12px var(--type); color: var(--muted); }
+  .voice button { border: 1px solid var(--accent); background: none; color: var(--accent); border-radius: 3px; padding: 4px 10px; font: 12px var(--type); cursor: pointer; }
+  .voice button:disabled { opacity: .5; cursor: default; }
+  .heard .no { color: var(--muted); text-decoration: line-through; }
+  .empty { padding: 24px 16px; color: var(--muted); font-size: 13px; text-align: center; }
+  details { border-top: 1px solid var(--line); padding: 8px 16px 12px; font-size: 13px; }
+  summary { cursor: pointer; font: 11px var(--type); color: var(--muted); letter-spacing: .08em; text-transform: uppercase; }
+  .rec { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 8px; font: 12px var(--type); }
+  audio { height: 28px; width: 210px; }
+  .sbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 8px 0; font: 12px var(--type); color: var(--muted); }
+  .sbar button { border: 1px solid var(--accent); background: none; color: var(--accent); border-radius: 3px; padding: 3px 8px; font: 11px var(--type); cursor: pointer; }
+  .sbar button.sec { border-color: var(--line); color: var(--muted); }
+  .sbar button:disabled { opacity: .45; cursor: default; }
+  #slide-days { font: 12px var(--type); color: var(--muted); line-height: 1.7; }
+</style>
+</head>
+<body>
+<div class="card">
+  <header><h1>Every day leaves a ring.</h1><span class="state" id="state">连接中…</span></header>
+  <canvas id="wave"></canvas>
+  <div class="meta"><span id="dur">00:00:00</span><span id="bat">— %</span><span id="imu">IMU —</span><span id="lost">lost 0</span><span id="llm">qwen —</span></div>
+  <div class="heard" id="heard">按住按键说话，或者说「欧米欧米」</div>
+  <div class="tabs">
+    <button data-k="task" class="on">任务 <span></span></button>
+    <button data-k="log">记录 <span></span></button>
+    <button data-k="memo">备忘 <span></span></button>
+    <button data-k="cal">日历 <span></span></button>
+    <button data-k="said">转写 <span></span></button>
+  </div>
+  <div id="list"></div>
+  <div class="voice"><span id="vstate">声纹：未录入（谁说都算）</span><button id="enroll">录入我的声音</button></div>
+  <details id="slide-box">
+    <summary id="slide-today">今日推牌 0 下 · 六轴+声音融合</summary>
+    <div class="sbar">
+      <span id="slide-meta">校准：默认物理模型</span>
+      <button id="cal-pos">录入推/旋牌 15s</button>
+      <button id="cal-neg" class="sec">录入干扰 15s</button>
+      <button id="cal-rst" class="sec">重置</button>
+    </div>
+    <div id="slide-live" style="font:11px var(--type);color:var(--muted);margin-bottom:6px"></div>
+    <div id="slide-days"></div>
+  </details>
+  <details id="recs"><summary>录音（--keep-audio 时才有）</summary><div id="reclist"></div></details>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+
+/* ---------- 声波：一排竖线，每根线是过去某一刻的音量，像一座由线组成的山 ---------- */
+const cv = $('wave'), g = cv.getContext('2d');
+const N = 96;                              // 竖线根数 = 最近 9.6 秒（每 0.1 秒一根）
+const hist = new Array(N).fill(0);
+let level = 0, t = 0;
+
+function fit() { const r = cv.getBoundingClientRect(); cv.width = r.width * devicePixelRatio; cv.height = r.height * devicePixelRatio; }
+addEventListener('resize', fit); fit();
+
+function draw() {
+  t += 0.016;
+  const W = cv.width, H = cv.height, ink = css('--muted'), acc = css('--accent');
+  g.clearRect(0, 0, W, H);
+  const gap = W / N, base = H * 0.92;
+  for (let i = 0; i < N; i++) {
+    const x = (i + 0.5) * gap;
+    // 中间高两边低的包络 + 音量 + 一点呼吸，让静音时也不死板
+    const env = Math.sin(Math.PI * (i + 0.5) / N);
+    const breathe = 0.03 + 0.02 * Math.sin(t * 1.3 + i * 0.35);
+    const h = Math.min(1, (Math.sqrt(hist[i]) * 2.2 + breathe) * env) * H * 0.85;
+    // 背景细线：整根，很淡
+    g.globalAlpha = 0.12; g.strokeStyle = ink; g.lineWidth = devicePixelRatio * 0.6;
+    g.beginPath(); g.moveTo(x, H * 0.04); g.lineTo(x, base); g.stroke();
+    // 前景：从底部长上来，越新越亮，最新的几根是紫色
+    const fresh = i / (N - 1);
+    g.globalAlpha = 0.25 + 0.75 * fresh;
+    g.strokeStyle = i > N - 5 ? acc : ink;
+    g.lineWidth = devicePixelRatio * (0.8 + 0.8 * fresh);
+    g.beginPath(); g.moveTo(x, base); g.lineTo(x, base - h); g.stroke();
+  }
+  // 地平线
+  g.globalAlpha = 0.5; g.strokeStyle = ink; g.lineWidth = devicePixelRatio * 0.6;
+  g.beginPath(); g.moveTo(0, base); g.lineTo(W, base); g.stroke();
+  g.globalAlpha = 1;
+  requestAnimationFrame(draw);
+}
+requestAnimationFrame(draw);
+
+/* ---------- 数据 ---------- */
+const fmt = s => new Date(s * 1000).toISOString().slice(11, 19);
+const STATE = { scanning: '扫描中…', connected: '<b>●</b> 已连接', disconnected: '已断开，重连中…' };
+
+let items = [], said = [], tab = 'task', freshId = null;
+const esc = t => t.replace(/[&<>]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;'}[c]));
+const today = () => new Date().toLocaleDateString('sv');            // YYYY-MM-DD
+const REP = {daily: '每天', weekdays: '工作日', weekly: '每周', monthly: '每月'};
+
+function doneNow(i) {                                                // 和 organizer.done_now 一致
+  if (!i.repeat) return !!i.done;
+  const d = i.done_dates || [], t = today();
+  if (i.repeat === 'weekly') return d.some(x => (new Date(t) - new Date(x)) / 864e5 < 7);
+  if (i.repeat === 'monthly') return d.some(x => x.slice(0, 7) === t.slice(0, 7));
+  return d.includes(t);
+}
+function streak(i) {                                                 // 每天的任务：连续坚持了几天
+  const set = new Set(i.done_dates || []);
+  const day = new Date(); if (!set.has(today())) day.setDate(day.getDate() - 1);
+  let n = 0; while (set.has(day.toLocaleDateString('sv'))) { n++; day.setDate(day.getDate() - 1); }
+  return n;
+}
+function row(i, lead, body) {
+  if (i.source === 'passive') body += '<span class="auto">自动</span>';
+  const hist = i.history || [];
+  if (hist.length) body += `<span class="auto">${hist.some(h => h.by === '手动') ? '已编辑' : '已合并'}</span>`;
+  const d = document.createElement('div');
+  d.className = 'it' + (i.kind === 'log' ? ' log' : '') + (i.id === freshId ? ' fresh' : '');
+  d.className += ' has-ed';
+  d.innerHTML = `${lead}<span>${body}</span><button class="ed" title="编辑">✎</button><button class="x" title="删除">×</button>`;
+  d.querySelector('.x').addEventListener('click', () => act(i.id, 'delete'));
+  d.querySelector('.ed').addEventListener('click', () => openEdit(d, i));
+  d.title = [(i.said || []).length && '原话：' + i.said.join(' / '),
+             ...(i.history || []).map(h => `${h.at}${h.by === '手动' ? ' 手动改' : ''} 之前是：${h.text}${h.when ? '（' + h.when + '）' : ''}`)]
+            .filter(Boolean).join('\n');
+  $('list').appendChild(d);
+  return d;
+}
+
+function render() {
+  const open = items.filter(i => i.kind === 'task' && !doneNow(i));
+  const logsToday = items.filter(i => i.kind === 'log' && i.time.startsWith(today()));
+  const count = {task: open.length, log: logsToday.length, memo: items.filter(i => i.kind === 'memo' || i.kind === 'pending').length,
+                 said: said.length};
+  for (const b of document.querySelectorAll('.tabs button')) {
+    b.classList.toggle('on', b.dataset.k === tab);
+    b.querySelector('span').textContent = count[b.dataset.k] || '';
+  }
+  $('list').innerHTML = '';
+  if (tab === 'task') {
+    // 没完成的在上（有时间的按时间），本期已完成的在下
+    const tasks = items.filter(i => i.kind === 'task' && !(i.done && !i.repeat));
+    tasks.sort((a, b) => doneNow(a) - doneNow(b) || (a.when || '9').localeCompare(b.when || '9'));
+    for (const i of tasks) {
+      const fin = doneNow(i), s = i.repeat === 'daily' || i.repeat === 'weekdays' ? streak(i) : 0;
+      const meta = [i.when && esc(i.when.replace(/T00:00(:00)?$/, '').replace('T', ' ')), s && `已坚持 ${s} 天`].filter(Boolean).join(' · ');
+      const d = row(i, `<input type="checkbox" ${fin ? 'checked' : ''}>`,
+        `${meta ? `<small>${meta}</small>` : ''}${esc(i.text)}${i.repeat ? `<span class="tag">${REP[i.repeat]}</span>` : ''}`);
+      if (fin) d.classList.add('done');
+      d.querySelector('input').addEventListener('change', () => act(i.id, 'done'));
+    }
+    const archived = items.filter(i => i.kind === 'task' && i.done && !i.repeat).length;
+    if (archived) $('list').insertAdjacentHTML('beforeend', `<div class="day">已完成归档 ${archived} 条（在「记录」里）</div>`);
+  } else if (tab === 'log') {
+    // 日记：按天分组，最新的在上
+    let last = '';
+    for (const i of items.filter(i => i.kind === 'log').reverse()) {
+      const day = i.time.slice(0, 10);
+      if (day !== last) {
+        $('list').insertAdjacentHTML('beforeend', `<div class="day">${day === today() ? '今天' : day}</div>`);
+        last = day;
+      }
+      const task = i.completes && items.find(t => t.id === i.completes);
+      row(i, `<span class="t">${i.time.slice(11)}</span>`,
+        `${esc(i.text)}${task ? ` <span class="ok">✓ ${esc(task.text)}</span>` : ''}`);
+    }
+  } else if (tab === 'cal') {
+    renderCal();
+  } else if (tab === 'said') {
+    // 全部转写，最新的在上：★ 唤醒词指令，· 你说的，灰色 = 声纹判断不是你
+    for (const t of [...said].reverse()) {
+      const d = document.createElement('div');
+      d.className = 'it said' + (t.me && !t.drop ? '' : ' other');
+      const why = t.drop ? `⊘ ${t.drop}，已丢弃` : t.ptt ? `◉ 按键 ${t.secs}s` : t.wake ? '★ 指令' : t.cont ? '+ 接上指令' : t.me ? '' : '不是你';
+      const sc = t.score == null ? '' : ` ${t.score.toFixed(2)}`;
+      d.innerHTML = `<span class="t">${t.time}</span><span>${esc(t.text)}<span class="why">${why}${sc}</span></span>`;
+      $('list').appendChild(d);
+    }
+  } else {
+    // 待整理（LM Studio 没开时存下的原话）排在最上面，Qwen 起来后会自动整理走
+    for (const i of items.filter(i => i.kind === 'pending'))
+      row(i, '<i class="dot"></i>', `<small>${i.time} · 待整理</small>${esc(i.text)}`);
+    for (const i of items.filter(i => i.kind === 'memo').reverse()) row(i, '<i class="dot"></i>', esc(i.text));
+  }
+  if (!$('list').children.length) $('list').innerHTML = '<div class="empty">还没有</div>';
+}
+/* ---------- 日历：每天干了什么 + 目标（周期任务）完成得怎么样 ---------- */
+let calMonth = new Date(new Date().getFullYear(), new Date().getMonth(), 1), calDay = today();
+const ymd = d => d.toLocaleDateString('sv');
+
+function dayInfo(day) {
+  const logs = items.filter(i => i.kind === 'log' && i.time.startsWith(day));
+  const done = items.filter(i => i.kind === 'task' &&
+    (i.repeat ? (i.done_dates || []).includes(day) : (i.done_at || '').startsWith(day)));
+  return {logs, done};
+}
+
+function ringStyle(info) {
+  const acc = css('--accent'), card = css('--card');
+  const rings = [];
+  for (let k = 0; k < Math.min(3, info.done.length); k++)       // 完成一个任务套一圈
+    rings.push(`0 0 0 ${1 + k * 3}px ${card}`, `0 0 0 ${2 + k * 3}px ${acc}`);
+  const fill = Math.min(0.55, info.logs.length * 0.12);          // 记录越多底色越深
+  return `box-shadow:${rings.join(',') || 'none'};background:rgba(167,139,250,${fill})`;
+}
+
+function renderCal() {
+  const L = $('list'), y = calMonth.getFullYear(), m = calMonth.getMonth();
+  L.insertAdjacentHTML('beforeend', `<div class="cal-head"><button id="prev">‹</button>
+    <span>${y} 年 ${m + 1} 月</span><button id="next">›</button></div>`);
+  const grid = document.createElement('div');
+  grid.className = 'cal';
+  grid.innerHTML = '一二三四五六日'.split('').map(w => `<div class="wd">${w}</div>`).join('');
+  const lead = (new Date(y, m, 1).getDay() + 6) % 7, days = new Date(y, m + 1, 0).getDate();
+  for (let k = 0; k < lead; k++) grid.insertAdjacentHTML('beforeend', '<div class="d out"></div>');
+  for (let n = 1; n <= days; n++) {
+    const day = ymd(new Date(y, m, n)), info = dayInfo(day);
+    const c = document.createElement('div');
+    c.className = 'd' + (day === today() ? ' today' : '') + (day === calDay ? ' sel' : '');
+    c.title = `${day}：记录 ${info.logs.length} 条，完成任务 ${info.done.length} 个`;
+    c.innerHTML = `<span class="c" style="${ringStyle(info)}">${n}</span>`;
+    c.onclick = () => { calDay = day; render(); };
+    grid.appendChild(c);
+  }
+  L.appendChild(grid);
+  $('prev').onclick = () => { calMonth = new Date(y, m - 1, 1); render(); };
+  $('next').onclick = () => { calMonth = new Date(y, m + 1, 1); render(); };
+
+  // 选中的那天：干了什么
+  const info = dayInfo(calDay);
+  L.insertAdjacentHTML('beforeend', `<div class="day">${calDay === today() ? '今天' : calDay} · 记录 ${info.logs.length} · 完成 ${info.done.length}</div>`);
+  if (!info.logs.length) L.insertAdjacentHTML('beforeend', '<div class="empty" style="padding:8px 16px">这天没有记录</div>');
+  for (const i of [...info.logs].reverse()) {
+    const task = i.completes && items.find(t => t.id === i.completes);
+    row(i, `<span class="t">${i.time.slice(11)}</span>`, `${esc(i.text)}${task ? ` <span class="ok">✓ ${esc(task.text)}</span>` : ''}`);
+  }
+
+  // 目标：周期任务最近 28 天的完成情况
+  const goals = items.filter(i => i.kind === 'task' && i.repeat);
+  if (!goals.length) return;
+  L.insertAdjacentHTML('beforeend', '<div class="day">目标 · 最近 28 天</div>');
+  for (const g of goals) {
+    const set = new Set(g.done_dates || []), cells = [];
+    let hit = 0;
+    for (let k = 27; k >= 0; k--) {
+      const d = new Date(); d.setDate(d.getDate() - k);
+      const on = set.has(ymd(d)); hit += on;
+      cells.push(`<i class="${on ? 'on' : ''}" title="${ymd(d)}"></i>`);
+    }
+    const s = g.repeat === 'daily' || g.repeat === 'weekdays' ? streak(g) : 0;
+    L.insertAdjacentHTML('beforeend', `<div class="goal">${esc(g.text)}<span class="tag">${REP[g.repeat]}</span>
+      <small>28 天里 ${hit} 次${s ? ` · 已坚持 ${s} 天` : ''}</small><div class="bar">${cells.join('')}</div></div>`);
+  }
+}
+
+/* ---------- 编辑：在原地展开一个小表单，改文字 / 类型 / 时间 / 周期，改之前的版本服务器会记进历史 ---------- */
+function openEdit(d, i) {
+  const f = document.createElement('div');
+  f.className = 'edit';
+  const when = (i.when || '').slice(0, 16);
+  f.innerHTML = `
+    <textarea></textarea>
+    <div class="r">
+      <select class="k"><option value="task">任务</option><option value="log">记录</option><option value="memo">备忘</option></select>
+      <select class="rp"><option value="">一次性</option><option value="daily">每天</option><option value="weekdays">工作日</option>
+        <option value="weekly">每周</option><option value="monthly">每月</option></select>
+    </div>
+    <input class="w" type="${when.includes('T') || !when ? 'datetime-local' : 'date'}">
+    <div class="r"><button class="cancel">取消</button><button class="save">保存</button></div>`;
+  f.querySelector('textarea').value = i.text;
+  f.querySelector('.k').value = i.kind in REP_KIND ? i.kind : 'memo';
+  f.querySelector('.rp').value = i.repeat || '';
+  f.querySelector('.w').value = when;
+  const sync = () => {                                  // 只有任务才有时间和周期
+    const task = f.querySelector('.k').value === 'task';
+    f.querySelector('.rp').style.display = f.querySelector('.w').style.display = task ? '' : 'none';
+  };
+  f.querySelector('.k').onchange = sync; sync();
+  f.querySelector('.cancel').onclick = render;
+  f.querySelector('.save').onclick = async () => {
+    const kind = f.querySelector('.k').value, task = kind === 'task';
+    const body = {text: f.querySelector('textarea').value, kind,
+                  when: task ? f.querySelector('.w').value || null : null,
+                  repeat: task ? f.querySelector('.rp').value || null : null};
+    items = await (await fetch(`/api/items/${i.id}/edit`, {method: 'POST', headers: {'Content-Type': 'application/json'},
+                                                          body: JSON.stringify(body)})).json();
+    tab = kind; freshId = i.id; render();
+  };
+  d.replaceWith(f);
+  f.querySelector('textarea').focus();
+}
+const REP_KIND = {task: 1, log: 1, memo: 1};
+
+async function act(id, a) { items = await (await fetch(`/api/items/${id}/${a}`, {method: 'POST'})).json(); render(); }
+async function reload() { items = await (await fetch('/api/items')).json(); render(); }
+async function reloadSaid() { said = await (await fetch('/api/transcripts')).json(); render(); }
+reloadSaid();
+for (const b of document.querySelectorAll('.tabs button')) b.onclick = () => { tab = b.dataset.k; render(); };
+reload();
+function renderSlideToday(td) {
+  const parts = [];
+  if (td.slide) parts.push(`推 ${td.slide}`);
+  if (td.spin) parts.push(`旋 ${td.spin}`);
+  if (td.slide_quiet) parts.push(`轻推 ${td.slide_quiet}`);
+  const sub = parts.length ? `（${parts.join(' / ')}）` : '';
+  $('slide-today').textContent = `今日推牌 ${td.total || 0} 下${sub} · 六轴+声音融合`;
+}
+async function refreshSlideDays() {
+  try {
+    const response = await fetch('/api/slide/status');
+    if (!response.ok) return;
+    const data = await response.json();
+    renderSlideToday(data.today || {total: 0});
+    const mod = data.model || {};
+    $('slide-meta').textContent = mod.active
+      ? `个人模型 ✓（正 ${mod.pos} / 负 ${mod.neg}）`
+      : `默认物理模型（正 ${mod.pos || 0} / 负 ${mod.neg || 0}）`;
+    const entries = Object.entries(data.days || {});
+    $('slide-days').replaceChildren(...(entries.length ? entries : [[today(), 0]]).map(([day, count]) => {
+      const row = document.createElement('div');
+      row.textContent = `${day} · ${count} 下`;
+      return row;
+    }));
+  } catch { /* Retry when the local client returns. */ }
+}
+refreshSlideDays();
+setInterval(refreshSlideDays, 5000);
+
+let calTimer;
+function calCountdown(label, n) {
+  clearInterval(calTimer);
+  const hint = label === 'pos' ? '请自然推牌 / 旋牌 10~15 下' : '请敲键盘 / 说话 / 走路（不要推牌）';
+  const tick = () => {
+    $('slide-meta').textContent = n > 0 ? `录入中：${hint}… ${n}s` : '正在训练模型…';
+    n--;
+  };
+  tick(); calTimer = setInterval(() => { tick(); if (n < -1) clearInterval(calTimer); }, 1000);
+}
+async function triggerCalib(action) {
+  const r = await fetch('/api/slide/calibrate', {
+    method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({action, secs: 15}),
+  });
+  const d = await r.json();
+  if (!r.ok) $('slide-meta').textContent = '校准失败：' + (d.error || r.status);
+  else if (action === 'reset') refreshSlideDays();
+}
+$('cal-pos').onclick = () => triggerCalib('pos');
+$('cal-neg').onclick = () => triggerCalib('neg');
+$('cal-rst').onclick = () => triggerCalib('reset');
+
+function connect() {
+  const ws = new WebSocket(`ws://${location.host}/ws`);
+  ws.onmessage = e => {
+    const m = JSON.parse(e.data);
+    if (m.type === 'level') {
+      hist.shift(); hist.push(m.rms);
+      if (m.imu) $('slide-live').textContent = `实时六轴：冲击 ${m.imu.jerk.toFixed(2)}g · 陀螺 ${m.imu.gyro.toFixed(0)}°/s`;
+    }
+    else if (m.type === 'slide') {
+      if (m.today) renderSlideToday(m.today);
+      const last = m.events?.[m.events.length - 1];
+      if (last) {
+        const kn = {slide: '推牌', spin: '旋牌', slide_quiet: '轻推'}[last.kind] || last.kind;
+        $('slide-live').textContent = `刚刚识别：${kn}（置信 ${(last.conf * 100).toFixed(0)}% · jerk ${last.jerk}g · gyro ${last.gyro}°/s）`;
+      }
+      refreshSlideDays();
+    }
+    else if (m.type === 'slide_calib') {
+      const btns = [$('cal-pos'), $('cal-neg'), $('cal-rst')];
+      if (m.state === 'recording') { btns.forEach(b => b.disabled = true); calCountdown(m.label, Math.round(m.secs)); }
+      else {
+        clearInterval(calTimer);
+        btns.forEach(b => b.disabled = false);
+        if (m.state === 'done') {
+          $('slide-meta').textContent = `录入完成：捕获 ${m.captured} 条（正 ${m.pos_total} / 负 ${m.neg_total}）`;
+          refreshSlideDays();
+        } else if (m.state === 'reset') {
+          $('slide-meta').textContent = '已重置为默认物理模型';
+          refreshSlideDays();
+        }
+      }
+    }
+    else if (m.type === 'transcript') { said.push(m); if (said.length > 300) said.shift(); render(); }
+    else if (m.type === 'heard') {
+      const sc = m.score == null ? '' : ` · 声纹 ${m.score.toFixed(2)}`;
+      $('heard').innerHTML = m.ok
+        ? `<b>★ ${m.time}</b>  ${esc(m.text)}  <i>· 整理中…${sc}</i>`
+        : `<b>✗ ${m.time}</b>  <span class="no">${esc(m.text)}</span>  · 不是你的声音，已忽略${sc}`;
+    }
+    else if (m.type === 'enroll') {
+      const b = $('enroll');
+      if (m.state === 'recording') { b.disabled = true; countdown(m.secs); }
+      else { b.disabled = false; b.textContent = '重新录入';
+        $('vstate').textContent = m.state === 'done' ? `声纹：已录入 ✓（${m.segments} 段）` : `录入失败：${m.error}`; }
+    }
+    else if (m.type === 'item') {
+      freshId = m.item.id; tab = m.item.kind === 'pending' ? 'memo' : m.item.kind;
+      $('heard').querySelector('i')?.remove();
+      reload();
+    }
+    else if (m.type === 'status') {
+      $('state').innerHTML = STATE[m.state] || m.state;
+      if (m.secs != null) $('dur').textContent = fmt(m.secs);
+      if (m.battery != null) $('bat').textContent = m.battery + ' %';
+      if (m.imu) $('imu').textContent = m.imu === 'on' ? 'IMU ● 100Hz' : 'IMU 未开(请刷固件)';
+      if (m.lost != null) $('lost').textContent = 'lost ' + m.lost;
+      if (m.llm) $('llm').textContent = {ready: 'qwen ●', starting: 'qwen 启动中', off: 'qwen 未开'}[m.llm]
+        + (m.pending ? ` · 待整理 ${m.pending}` : '');
+      if (m.voice === 'off') { $('vstate').textContent = '声纹比对：关闭（谁说都算）'; $('enroll').style.display = 'none'; }
+      if (m.voice === 'on') $('enroll').style.display = '';
+      if (m.enrolled) { $('vstate').textContent = '声纹：已录入 ✓（只认你）'; $('enroll').textContent = '重新录入'; }
+    }
+  };
+  ws.onclose = () => { $('state').textContent = '网页与客户端断开，重连中…'; setTimeout(connect, 2000); };
+}
+connect();
+
+let timer;
+function countdown(n) {
+  clearInterval(timer);
+  const tick = () => { $('vstate').textContent = n > 0 ? `正在录入：对着吊坠自然说话… ${n}s` : '计算声纹…'; n--; };
+  tick(); timer = setInterval(() => { tick(); if (n < -1) clearInterval(timer); }, 1000);
+}
+$('enroll').onclick = async () => {
+  const r = await fetch('/api/enroll', {method: 'POST'});
+  if (!r.ok) $('vstate').textContent = '录入失败：' + ((await r.json()).error || r.status);
+};
+
+$('recs').addEventListener('toggle', async e => {
+  if (!e.target.open) return;
+  const list = await (await fetch('/api/recs')).json();
+  $('reclist').innerHTML = list.length ? '' : '<div class="rec">还没有录音</div>';
+  for (const r of list) {
+    const d = document.createElement('div');
+    d.className = 'rec';
+    d.innerHTML = `<span>${r.name.slice(9, 15).replace(/(..)(..)(..)/, '$1:$2:$3')} · ${r.kb} KB</span><audio controls preload="none" src="/recs/${r.name}"></audio>`;
+    $('reclist').appendChild(d);
+    if (r.clicks?.length) {
+      const label = document.createElement('label');
+      label.textContent = '回听推牌候选声 ';
+      const select = document.createElement('select');
+      select.add(new Option('选择时间', ''));
+      for (const t of r.clicks) select.add(new Option(t.toFixed(2) + ' 秒', String(t)));
+      select.onchange = () => {
+        if (!select.value) return;
+        const audio = d.querySelector('audio');
+        audio.currentTime = Math.max(0, Number(select.value) - 0.5);
+        audio.play().catch(() => {});
+      };
+      label.appendChild(select);
+      $('reclist').appendChild(label);
+    }
+  }
+});
+</script>
+</body>
+</html>

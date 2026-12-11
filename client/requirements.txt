@@ -1,0 +1,6 @@
+bleak>=0.22
+av>=12
+numpy
+faster-whisper>=1.0
+aiohttp
+sherpa-onnx
