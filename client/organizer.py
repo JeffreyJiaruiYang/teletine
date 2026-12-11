@@ -193,6 +193,23 @@ PROMPT = """你是一个随身语音助手的整理员，帮用户自动记日�
 /no_think"""
 
 
+def date_table(now):
+    """小模型算日期常出错（实测 4B、8B 都把「明天」算成昨天），由代码算好对照表交给它查。"""
+    wd = "一二三四五六日"
+    d0 = now.date()
+    names = ["今天", "明天", "后天", "大后天"]
+    out = [f"{n}={(d0 + dt.timedelta(days=i)).isoformat()}（星期{wd[(d0 + dt.timedelta(days=i)).weekday()]}）"
+           for i, n in enumerate(names)]
+    monday = d0 - dt.timedelta(days=d0.weekday())
+    for i in range(7):
+        d = monday + dt.timedelta(days=i)
+        if d > d0:
+            out.append(f"本周{wd[i]}={d.isoformat()}")
+    for i in range(7):
+        out.append(f"下周{wd[i]}={(monday + dt.timedelta(days=7 + i)).isoformat()}")
+    return f"星期{wd[d0.weekday()]}。日期对照表（直接查，不要自己算）：" + "，".join(out)
+
+
 def describe(i):
     extra = [REPEATS[i["repeat"]]] if i.get("repeat") else []
     if i.get("when"):
@@ -245,7 +262,7 @@ async def classify(said, items, base_url, model, at=None, context=""):
         "model": model,
         "temperature": 0.2,
         "messages": [{"role": "user", "content": PROMPT.format(
-            now=now.strftime("%Y-%m-%d %H:%M"), weekday="星期" + "一二三四五六日"[now.weekday()],
+            now=now.strftime("%Y-%m-%d %H:%M"), weekday=date_table(now),
             existing=context_items(items, at or stamp()), context=context or "（无）", said=said)}],
         "response_format": {"type": "json_schema", "json_schema": {"name": "item", "schema": SCHEMA}},
     }
@@ -266,7 +283,13 @@ async def apply(items, r, said, at, base_url, model, source="wake"):
     if target:                                            # 补充 / 改正已有的一条：保留改之前的版本
         target.setdefault("history", []).append(
             {k: target.get(k) for k in ("text", "when", "repeat") if target.get(k) is not None} | {"at": stamp()})
-        target.update(text=r["text"], when=r.get("when") or target.get("when"), updated=stamp())
+        when = r.get("when") or target.get("when")
+        old_when = target.get("when")
+        # 保护：合并时模型给的新日期比原来还早、又早于说话那天，多半是算错了（实测 8B 把「改到四点」改回了昨天）
+        # → 保留原来的日期，只换时间
+        if when and old_when and when[:10] < old_when[:10] and when[:10] < at[:10]:
+            when = old_when[:10] + when[10:]
+        target.update(text=r["text"], when=when, updated=stamp())
         if kind == "task":
             target["repeat"] = repeat or target.get("repeat")
         target.setdefault("said", []).append(said)
@@ -349,7 +372,7 @@ async def handle_passive(text, base_url, model, at=None, context=""):
     now = dt.datetime.strptime(at, "%Y-%m-%d %H:%M")
     try:
         r = await ask(base_url, model, PASSIVE_PROMPT.format(
-            now=at, weekday="星期" + "一二三四五六日"[now.weekday()],
+            now=at, weekday=date_table(now),
             existing=context_items(items, at), context=context or "（无）", said=text), PASSIVE_SCHEMA)
     except Exception as e:
         print(f"[整理·自动] LLM 不可用（{e}），先存进待整理")

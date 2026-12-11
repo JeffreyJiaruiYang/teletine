@@ -5,7 +5,9 @@ GET /ws           WebSocket：服务端推送 {"type": "status"|"level"|"text", 
 GET /api/recs     录音列表
 GET /recs/<文件>  录音文件
 GET  /api/items              任务 / 记录 / 备忘
-GET  /api/transcripts        今天的全部转写（?date=2026-12-09 看别的日子）
+GET  /api/transcripts        今天的全部转写（?date=2026-12-09 看别的日子；默认最近 300 句，&all=1 全部）
+GET  /api/day/<日期>         一整天：按停顿分段的对话 + 已有摘要 + 「今天」
+POST /api/day/<日期>/summarize  让本地 Qwen 给每段写标题摘要、写「今天」
 POST /api/items/<id>/done    勾选或取消
 POST /api/items/<id>/delete  删除
 POST /api/items/<id>/edit    编辑 {text, when, repeat, kind}，改之前的版本记进 history
@@ -21,7 +23,8 @@ import slide_sound
 
 HERE = Path(__file__).resolve().parent
 clients = set()
-on_enroll = None          # client.py 设置：开始录入声纹的协程
+on_enroll = None
+llm = {"url": "http://localhost:1234/v1", "model": "qwen/qwen3-vl-4b"}   # client.py 启动时按参数覆盖          # client.py 设置：开始录入声纹的协程
 on_slide_calib = None     # client.py 设置：推牌六轴+声音校准回调(action, secs)
 last_status = {}
 
@@ -95,11 +98,26 @@ async def slide_calibrate(request):
     return web.json_response(res)
 
 
+async def day_view(request):
+    import days
+    return web.json_response(days.day(request.match_info["date"]))
+
+
+async def day_summarize(request):
+    if request.headers.get("Origin") not in (None, f"http://{request.host}"):
+        return web.Response(status=403)
+    import days
+    try:
+        return web.json_response(await days.summarize(request.match_info["date"], llm["url"], llm["model"]))
+    except Exception as e:
+        return web.json_response({"error": f"本地 Qwen 不可用：{e}"}, status=503)
+
+
 async def transcripts(request):
     import datetime as dt
     f = HERE / "data" / "transcripts" / f"{request.query.get('date', dt.date.today())}.jsonl"
     rows = [json.loads(x) for x in f.read_text(encoding="utf-8").splitlines() if x.strip()] if f.exists() else []
-    return web.json_response(rows[-300:])
+    return web.json_response(rows if request.query.get("all") else rows[-300:])
 
 
 async def item_action(request):
@@ -143,6 +161,8 @@ async def start(port=8765):
     app.router.add_get("/api/slide/status", slide_status)
     app.router.add_post("/api/slide/calibrate", slide_calibrate)
     app.router.add_get("/api/transcripts", transcripts)
+    app.router.add_get(r"/api/day/{date:\d{4}-\d{2}-\d{2}}", day_view)
+    app.router.add_post(r"/api/day/{date:\d{4}-\d{2}-\d{2}}/summarize", day_summarize)
     app.router.add_post("/api/enroll", enroll)
     app.router.add_post(r"/api/items/{id:\d+}/{act:done|delete}", item_action)
     app.router.add_post(r"/api/items/{id:\d+}/edit", item_edit)

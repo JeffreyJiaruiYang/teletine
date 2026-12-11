@@ -16,7 +16,7 @@
     python client.py                 # 自动找名字是 Friend / Omi 的设备
     python client.py --asr sensevoice   # 换转写引擎：qwen3（默认）/ sensevoice / whisper
     python client.py --keep-audio    # 同时把录音存成 wav（调试用）
-    python client.py --llm-model qwen/qwen3-vl-8b
+    python client.py --llm-model qwen/qwen3-vl-8b   # 换模型（默认 4B，加了日期对照表后实测不比 8B 差）
 """
 import argparse
 import asyncio
@@ -400,6 +400,10 @@ async def stream_once(dev, asr, push, keep_audio):
 
 async def main(args):
     import web
+    import days
+    web.llm.update(url=args.llm_url, model=args.llm_model)
+    if args.keep_transcripts_days:
+        print(f"[转写] 保留期 {args.keep_transcripts_days} 天，清掉了 {days.prune(args.keep_transcripts_days)} 天更早的原文")
     await web.start(args.port)
     push = web.broadcast
 
@@ -434,6 +438,8 @@ async def main(args):
 
         # ---- 所有转写：存档 + 推到网页，方便你审查 ----
         def save_transcript(t):
+            if args.no_save_others and not t.get("me", True):
+                return                                   # 用户选择不存别人说的话
             f = HERE / "data" / "transcripts" / f"{dt.date.today()}.jsonl"
             f.parent.mkdir(parents=True, exist_ok=True)
             with f.open("a", encoding="utf-8") as fh:
@@ -541,6 +547,9 @@ if __name__ == "__main__":
     ap.add_argument("--voice-threshold", type=float, default=0.45, help="声纹相似度阈值，越大越严")
     ap.add_argument("--llm-url", default="http://localhost:1234/v1", help="LM Studio 本地服务地址")
     ap.add_argument("--llm-model", default="qwen/qwen3-vl-4b", help="LM Studio 里的模型名")
+    ap.add_argument("--keep-transcripts-days", type=int, default=0,
+                    help="转写原文保留几天（默认 0 = 永久保留；摘要和「今天」不删）")
+    ap.add_argument("--no-save-others", action="store_true", help="声纹判断不是你说的话不存原文")
     ap.add_argument("--no-passive", action="store_true", help="只记「欧米欧米」的指令，不从日常说话里自动挑")
     ap.add_argument("--no-lms-autostart", action="store_true", help="LM Studio 没开时不要自动启动它")
     try:

@@ -73,6 +73,15 @@
   .cal .d.today .c { color: var(--ink); font-weight: 700; }
   .cal .d.out { visibility: hidden; }
   .day-list { padding: 6px 0 4px; }
+  .today-diary { margin: 4px 16px 8px; padding: 8px 10px; background: var(--accent-soft); border-radius: 3px; font-size: 13px; line-height: 1.6; }
+  .seg { padding: 4px 16px; }
+  .seg summary { cursor: pointer; font: 12px var(--type); color: var(--ink); list-style: none; letter-spacing: 0; text-transform: none; }
+  .seg summary b { font: 13px var(--serif); margin-left: 6px; }
+  .seg .sum { font-size: 12px; color: var(--muted); margin: 2px 0 0 0; }
+  .seg .ln2 { font-size: 13px; line-height: 1.55; margin: 3px 0 0 8px; }
+  .seg .ln2 .t { margin-right: 6px; }
+  .seg .ln2.other { color: var(--muted); }
+  .sum-btn { margin: 4px 16px; border: 1px solid var(--accent); background: none; color: var(--accent); border-radius: 3px; padding: 3px 10px; font: 12px var(--type); cursor: pointer; }
   .goal { padding: 6px 16px; font-size: 13px; }
   .goal .bar { display: grid; grid-template-columns: repeat(28, 1fr); gap: 2px; margin-top: 4px; }
   .goal .bar i { height: 8px; border-radius: 1px; background: var(--line); }
@@ -343,6 +352,10 @@ function renderCal() {
     row(i, `<span class="t">${i.time.slice(11)}</span>`, `${esc(i.text)}${task ? ` <span class="ok">✓ ${esc(task.text)}</span>` : ''}`);
   }
 
+  // 这天说过的话：按停顿分段，Qwen 写标题摘要和「今天」（异步加载）
+  L.insertAdjacentHTML('beforeend', '<div id="voice"><div class="day">语音 · 加载中…</div></div>');
+  loadDay(calDay);
+
   // 目标：周期任务最近 28 天的完成情况
   const goals = items.filter(i => i.kind === 'task' && i.repeat);
   if (!goals.length) return;
@@ -359,6 +372,34 @@ function renderCal() {
     L.insertAdjacentHTML('beforeend', `<div class="goal">${esc(g.text)}<span class="tag">${REP[g.repeat]}</span>
       <small>28 天里 ${hit} 次${s ? ` · 已坚持 ${s} 天` : ''}</small><div class="bar">${cells.join('')}</div></div>`);
   }
+}
+
+/* ---------- 一整天的语音 ---------- */
+async function loadDay(day) {
+  const box = () => document.getElementById('voice');
+  let d;
+  try { d = await (await fetch(`/api/day/${day}`)).json(); } catch { return; }
+  if (!box() || calDay !== day || tab !== 'cal') return;          // 已经切到别的天
+  const segs = d.segments;
+  const lines = segs.reduce((n, s) => n + s.lines.length, 0);
+  let h = `<div class="day">语音 · ${segs.length} 段 · ${lines} 句</div>`;
+  if (d.today) h += `<div class="today-diary">${esc(d.today.text)}</div>`;
+  if (segs.length && d.stale) h += `<button class="sum-btn" id="sumbtn">${d.today ? '更新摘要' : '生成摘要和「今天」'}（本地 Qwen）</button>`;
+  if (!segs.length) h += '<div class="empty" style="padding:8px 16px">这天没有语音</div>';
+  for (const s of [...segs].reverse()) {
+    const title = s.summary ? esc(s.summary.title) : `${s.lines.length} 句`;
+    const body = s.lines.map(r => `<div class="ln2 ${r.me === false ? 'other' : ''}"><span class="t">${r.time.slice(0, 5)}</span>${r.me === false ? '[别人] ' : ''}${esc(r.text)}</div>`).join('');
+    h += `<details class="seg"><summary>${s.start.slice(0, 5)}–${s.end.slice(0, 5)}<b>${title}</b></summary>
+      ${s.summary ? `<div class="sum">${esc(s.summary.summary)}</div>` : ''}${body}</details>`;
+  }
+  box().innerHTML = h;
+  const b = document.getElementById('sumbtn');
+  if (b) b.onclick = async () => {
+    b.disabled = true; b.textContent = '整理中…（一段几秒）';
+    const r = await fetch(`/api/day/${day}/summarize`, {method: 'POST'});
+    if (!r.ok) { b.textContent = (await r.json()).error || '失败'; b.disabled = false; return; }
+    loadDay(day);
+  };
 }
 
 /* ---------- 编辑：在原地展开一个小表单，改文字 / 类型 / 时间 / 周期，改之前的版本服务器会记进历史 ---------- */

@@ -39,7 +39,7 @@ class SherpaASR:
             self.rec = so.OfflineRecognizer.from_qwen3_asr(
                 conv_frontend=_find(d, "conv_frontend*.onnx"), encoder=_find(d, "encoder*.onnx"),
                 decoder=_find(d, "decoder*.onnx"), tokenizer=str(d / "tokenizer"),
-                num_threads=threads, hotwords=WAKE_HOTWORD)
+                num_threads=threads)   # 2026-12-11 去掉热词「欧米欧米」：它让噪音被转成唤醒词、也把别的词带偏
         elif kind == "sensevoice":
             d = M / "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2025-09-09"
             self.rec = so.OfflineRecognizer.from_sense_voice(

@@ -1,4 +1,6 @@
-# omi 吊坠
+# Coilfish Teletine 麦克脆片（代号 omi）
+
+> 2026-12-11 定名：**Teletine** = tele + saltine（苏打饼干），和相机 Teletoast（tele + toast）成对：一个看、一个听。中文名「麦克脆片」，对应 Teletoast 的「焦片相机」。项目文件夹和代码仍叫 omi。
 
 随身戴的录音吊坠：按住按键或说「欧米欧米」，电脑上的本地 AI 把话整理成**任务 / 记录 / 备忘**，自动记日记，日历里每天留下一圈。
 硬件是 Seeed XIAO nRF52840 Sense（Omi DevKit 1 同款）+ 160 mAh 电池，全部本地运行（Whisper、Qwen3 / LM Studio、CAM++ 声纹）。
