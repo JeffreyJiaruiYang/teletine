@@ -55,6 +55,9 @@ hardware/enclosure/**/*.stp
 hardware/enclosure/**/*.zip
 !hardware/enclosure/reference/
 !hardware/enclosure/reference/**
+# 第三方参考模型：不是我们做的，没确认授权，只放本地（来源见 reference/README.md）
+hardware/enclosure/reference/XIAO-nRF52840 v15.step
+hardware/enclosure/reference/Magnet_Fidget_v1.3mf
 
 # ---- 5. OS, Editors & Temporary Files ----
 .DS_Store
