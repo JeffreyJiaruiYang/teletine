@@ -80,11 +80,15 @@ class Transcriber(threading.Thread):
 
     FRAME = RATE // 10                 # 100 ms 一帧，用来判断有没有在说话
 
-    def __init__(self, asr_kind="qwen3", whisper_model="small", pause_s=1.0, max_s=25.0,
+    def __init__(self, asr_kind="auto", whisper_model="small", pause_s=1.0, max_s=25.0,
                  cmd_quiet_s=4.0, cmd_max_s=60.0):
         super().__init__(daemon=True)
         import asr_engines
+        import audio_front
         self.asr = asr_engines.make(asr_kind, whisper_model)      # 见 asr_engines.py
+        self.seg = audio_front.Segmenter()
+        self.tagger = audio_front.Tagger()                        # 转写前判断是不是人在说话
+        self.not_speech = audio_front.not_speech
         self.q = queue.Queue()
         self.pause_frames = int(pause_s * 10)
         self.cmd_quiet_s, self.cmd_max_s = cmd_quiet_s, cmd_max_s
@@ -110,14 +114,14 @@ class Transcriber(threading.Thread):
                 buf = buf[self.FRAME:]
 
     def utterances(self):
-        """有声音就开始攒，连续 pause_frames 帧安静就切出一句。
-        开头往前多带 0.4 秒：一句话的第一个字常常比较轻（实测「欧米欧米」的「欧」会被切掉）。"""
-        cur, quiet, pre = [], 0, deque(maxlen=4)
+        """切句：平时交给 audio_front.Segmenter（高通 + AGC + Silero VAD）；按住按键时整段收下。
+        2026-12-11 以前是按音量切，杂音、摩擦声都会被切成一句交给转写。"""
+        pre = deque(maxlen=4)                         # 按键按下前 0.4 秒（按住说话用）
         ptt, tail = None, 0
         for f in self.frames():
             # ---- 按住说话：按下到松开之间的声音整段收下，不管停顿 ----
             if self.ptt_down and ptt is None:
-                ptt, cur = [*pre, f], []                 # 带上按下前 0.4 秒
+                ptt = [*pre, f]                          # 带上按下前 0.4 秒
                 self.audio_t += 0.1
                 continue
             if ptt is not None:
@@ -130,25 +134,13 @@ class Transcriber(threading.Thread):
                         ptt, tail = None, 0
                         pre.clear()
                 continue
-            rms = float(np.sqrt(np.mean((f.astype(np.float32) / 32768) ** 2)))
-            loud = rms > max(0.012, self.floor * 2.5)
-            if not loud:
-                self.floor = 0.95 * self.floor + 0.05 * rms
+            # ---- 平时：100 Hz 高通 → 分段 AGC → Silero VAD 切句（audio_front.py，照余音的参数） ----
+            pre.append(f)
             self.audio_t += 0.1                          # 音频时间（秒），不受转写快慢影响
-            if not cur:
-                if loud:
-                    cur, quiet = [*pre, f], 0
-                pre.append(f)
-                if int(self.audio_t * 10) % 5 == 0:
-                    yield None                           # 安静时每 0.5 秒给 run() 一次机会，关掉到时的指令窗口
-                continue
-            cur.append(f)
-            quiet = 0 if loud else quiet + 1
-            if quiet >= self.pause_frames or len(cur) >= self.max_frames:
-                if len(cur) - quiet >= 7:                  # 含预录的 0.4 秒，有效声音至少 0.3 秒
-                    yield np.concatenate(cur)
-                cur, quiet = [], 0
-                pre.clear()
+            for seg in self.seg.feed(f):
+                yield seg
+            if not self.seg.busy and int(self.audio_t * 10) % 5 == 0:
+                yield None                               # 安静时每 0.5 秒给 run() 一次机会，关掉到时的指令窗口
 
     def check(self, audio):
         """返回 (声纹分数, 是不是你)。没开声纹或没录入时当作是你。"""
@@ -205,6 +197,15 @@ class Transcriber(threading.Thread):
                 if self.cmd and (self.audio_t - self.cmd["last"] >= self.cmd_quiet_s
                                  or self.audio_t - self.cmd["start"] >= self.cmd_max_s):
                     self.close_cmd()
+                continue
+            tag = self.tagger(audio)
+            why = self.not_speech(tag)
+            if why:                                          # 音乐、视频、杂音：不交给转写，只在网页上记一笔
+                stamp = dt.datetime.now().strftime("%H:%M:%S")
+                print(f"{stamp} ⊘ （{why}）")
+                if self.on_transcript:
+                    self.on_transcript({"time": stamp, "text": f"（{why}）", "score": None, "me": False,
+                                        "drop": why, "wake": False, "secs": round(len(audio) / RATE, 1)})
                 continue
             text = self.asr.text(audio, wake_hint=True)
             if not text:
@@ -537,8 +538,8 @@ async def main(args):
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--name", help="设备名的一部分，默认找 Friend / Omi")
-    ap.add_argument("--asr", default="qwen3", choices=["qwen3", "sensevoice", "whisper"],
-                    help="转写引擎（对比见 data/asr_bench.md）：qwen3 默认 / sensevoice 最快最小 / whisper 原来的")
+    ap.add_argument("--asr", default="auto", choices=["auto", "qwen3", "sensevoice", "whisper"],
+                    help="转写引擎：auto 默认（SenseVoice 把关 + Qwen3）/ qwen3 / sensevoice 最快最小 / whisper 原来的")
     ap.add_argument("--model", default="small", help="--asr whisper 时用的 Whisper 模型：tiny/base/small/medium")
     ap.add_argument("--no-asr", action="store_true", help="只录音，不转写")
     ap.add_argument("--port", type=int, default=8765, help="网页端口")

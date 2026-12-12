@@ -1,5 +1,7 @@
 """转写引擎：统一成 text(int16 音频, wake_hint) -> 文字。客户端用 --asr 选。
 
+  auto       默认。SenseVoice 把关 + Qwen3-ASR 转写（照余音），见 AutoASR。
+
   qwen3      Qwen3-ASR 0.6B int8（sherpa-onnx），热词「欧米欧米」。默认。
              2026-12-10 对比（data/asr_bench.md）：噪音、安静段几乎都转成空，自带标点，
              含糊的「欧米欧米」靠热词也能认出，比 Whisper small 快 3 倍。
@@ -70,8 +72,70 @@ class WhisperASR:
         return "".join(s.text for s in segs if s.no_speech_prob < 0.6 and s.avg_logprob > -1.0).strip()
 
 
+import difflib
+import json
+
+_T2S = None
+
+
+def t2s(text):
+    """繁体转简体（对照表 models/t2s.json 借自余音，MIT）。"""
+    global _T2S
+    if _T2S is None:
+        f = M / "t2s.json"
+        d = json.loads(f.read_text(encoding="utf-8")) if f.exists() else {"from": "", "to": ""}
+        _T2S = str.maketrans(d["from"], d["to"])
+    return text.translate(_T2S)
+
+
+def collapse_repeats(text, n=3):
+    """压掉复读（模型卡住时会「谢谢谢谢谢谢……」）：两个字以上的片段连着出现 3 次以上只留一次；
+    单个字要连着 5 次以上才压成两个（别把正常的「谢谢」「哈哈」吃掉）。"""
+    for size in range(12, 1, -1):
+        text = re.sub(r"(.{%d})\1{%d,}" % (size, n - 1), r"\1", text)
+    return re.sub(r"(.)\1{4,}", r"\1\1", text)
+
+
+def _count(t):
+    return len(re.sub(r"[\s，。、,.!！?？…]", "", t))
+
+
+class AutoASR:
+    """照余音 asr/server.py 的 one()：每句先过 SenseVoice（很快），再决定要不要交给 Qwen3。
+      - SenseVoice 什么都没听出来 → 多半不是人话，不让 Qwen3 去编
+      - 短于 0.8 秒 → 只用 SenseVoice（Qwen3 在很短的声音上会编词）
+      - Qwen3 的字数比 SenseVoice 多一倍以上 → 判定在编，改用 SenseVoice
+      - 去复读、繁转简"""
+    needs_wake_recheck = False
+    SHORT_S = 0.8
+
+    def __init__(self):
+        self.fast, self.acc = SherpaASR("sensevoice"), SherpaASR("qwen3")
+        self.last = {}
+
+    def text(self, audio, wake_hint=True):
+        dur = len(audio) / R
+        f = t2s(self.fast.text(audio))
+        if not f:
+            self.last = {"engine": "none", "why": "SenseVoice 没听出字"}
+            return ""
+        if dur < self.SHORT_S:
+            self.last = {"engine": "fast", "why": "短句"}
+            return f
+        q = collapse_repeats(t2s(self.acc.text(audio)))
+        if not q:
+            self.last = {"engine": "fast", "why": "Qwen3 为空"}
+            return f
+        if _count(q) > 2 * _count(f) + 6:
+            self.last = {"engine": "fast", "why": "Qwen3 疑似编词"}
+            return f
+        agree = difflib.SequenceMatcher(None, re.sub(r"\W", "", q), re.sub(r"\W", "", f)).ratio()
+        self.last = {"engine": "accurate", "agree": round(agree, 2)}
+        return q
+
+
 def make(kind, whisper_model="small"):
     print(f"[转写] 加载 {kind} ……")
-    eng = WhisperASR(whisper_model) if kind == "whisper" else SherpaASR(kind)
+    eng = (WhisperASR(whisper_model) if kind == "whisper" else AutoASR() if kind == "auto" else SherpaASR(kind))
     print("[转写] 就绪")
     return eng
