@@ -255,7 +255,7 @@ class FusionDetector:
         self.audio_last_t = None
 
         # Rolling 1.2 s IMU buffer of (t, ax, ay, az, gx, gy, gz, a_mag, jerk, w_mag)
-        self.imu_buf = deque(maxlen=150)
+        self.imu_buf = deque(maxlen=400)   # 4 秒：走路检测要看最近 3 秒
         self.g_est = None
         self.prev_acc = None
         self.prev_gyro = None
@@ -266,6 +266,8 @@ class FusionDetector:
         self.pending_cands = deque()
         self.last_cand_t = -10.0
         self.last_hit_t = -10.0
+        self.recent_hits = deque(maxlen=8)
+        self.rejected = {"walking": 0, "rhythm": 0}     # 被过滤掉的次数（调参看）
 
         # Live telemetry snapshot (for UI)
         self.live = {"imu_ok": False, "a_dyn": 0.0, "jerk": 0.0, "gyro": 0.0, "rate_hz": 0}
@@ -378,6 +380,26 @@ class FusionDetector:
         }
         return self._evaluate_ready(t_end)
 
+    def walking(self, t_evt: float) -> bool:
+        """最近 3 秒的加速度有没有步伐那样的规律周期（每步 0.35–0.7 秒）。
+        2026-12-11：一段会话 20 分钟里每分钟 68 次、间隔中位 0.50 秒——那是走路，不是推牌。"""
+        a = np.array([r[7] for r in self.imu_buf if t_evt - 3.0 <= r[0] <= t_evt], dtype=np.float32)
+        if len(a) < 200 or float(a.std()) < 0.04:          # 不到 2 秒，或者几乎没动
+            return False
+        a = a - a.mean()
+        ac = np.correlate(a, a, mode="full")[len(a) - 1:]
+        ac = ac / max(float(ac[0]), 1e-9)
+        lo, hi = int(0.35 * IMU_RATE), int(0.70 * IMU_RATE)
+        return float(ac[lo:hi + 1].max()) >= 0.45
+
+    def rhythmic(self, t_evt: float) -> bool:
+        """最近 4 次以上计数的间隔几乎一样（变化 < 15%），像步伐的节奏。"""
+        ts = list(self.recent_hits) + [t_evt]
+        if len(ts) < 5:
+            return False
+        gaps = np.diff(ts[-5:])
+        return bool(gaps.mean() < 1.0 and gaps.std() / max(gaps.mean(), 1e-6) < 0.15)
+
     def _imu_window_features(self, t_evt: float):
         arr = [r for r in self.imu_buf if (t_evt - 0.08) <= r[0] <= (t_evt + 0.14)]
         pre = [r[7] for r in self.imu_buf if (t_evt - 0.30) <= r[0] < (t_evt - 0.08)]
@@ -410,7 +432,8 @@ class FusionDetector:
             return None, 0.0
 
         # Determine physical action flavor for display
-        is_spin = imu_f["peak_gyro"] >= 130.0 and imu_f["rot_angle"] >= 35.0
+        # 2026-12-11 收紧：原来 130°/s、35° 时，手臂摆动、转身、拿手机都算旋牌（一天 1262 次）
+        is_spin = imu_f["peak_gyro"] >= 200.0 and imu_f["rot_angle"] >= 90.0
         has_crisp_audio = (
             aud_f["snr"] >= 2.2
             and aud_f["peak"] >= 0.035
@@ -428,7 +451,7 @@ class FusionDetector:
 
         # Out-of-the-box physics fusion rules:
         # 1) Spin / 360-deg pivot (works even when 100% silent with PTFE!)
-        if is_spin and imu_f["pre_quiet_a"] < 0.75:
+        if is_spin and imu_f["pre_quiet_a"] < 0.25:
             return "spin", round(min(0.98, 0.65 + imu_f["rot_angle"] / 250.0), 3)
 
         # 2) Slide + crisp acoustic snap (strongest multimodal fusion!)
@@ -464,7 +487,15 @@ class FusionDetector:
                 continue
 
             kind, conf = self._classify(imu_f, aud_f, vec)
+            if kind is not None and self.walking(t_evt):
+                self.rejected["walking"] += 1
+                continue
+            if kind is not None and self.rhythmic(t_evt):
+                self.rejected["rhythm"] += 1
+                self.recent_hits.append(t_evt)
+                continue
             if kind is not None and (t_evt - self.last_hit_t) >= REARM_SEC:
+                self.recent_hits.append(t_evt)
                 self.last_hit_t = t_evt
                 # Map event time to approximate audio sample offset in session
                 lag = max(0.0, (self.audio_last_t - t_evt)) if self.audio_last_t is not None else 0.0
