@@ -25,9 +25,33 @@
 
 ---
 
-## 开源许可与版权说明
+## 开放许可与社区政策（欢迎个人复刻、二创与贡献 · 禁止盗卖整机）
 
-- **代码、固件修改与脚本**：[Apache License 2.0](LICENSE)（上游 Omi 固件保留 MIT 许可，详见 [firmware/omi_devkit_softoff/LICENSE](firmware/omi_devkit_softoff/LICENSE)）。
-- **3D 打印外壳脚本（`hardware/enclosure/`）**：Apache-2.0 / **CC BY 4.0** 双许可。
-- **原创手绘美术与品牌资产**：作者亲手绘制的猫猫形象（`app/assets/images/mascot_cat.png`、`app/assets/images/cat/*`）、原创搭档插画（`app/assets/companions/*`）及 `Teletine / Coilfish / Teletoast` 品牌标识 **保留所有权利（All Rights Reserved）**，允许在个人构建与学习本项目时保留使用，未经书面授权不得提取用于商业产品或周边分发。
-- **第三方开源组件、字体、离线模型与 SDK 声明**：完整清单见 **[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)**。
+本项目采用 **三层分类许可 + 创作者豁免白名单 + 双向非独占 CLA**，详细法律文本见 **[LICENSE](LICENSE)**、**[CLA.md](CLA.md)** 与 **[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)**：
+
+| 范围 | 许可证 | 说明 |
+|---|---|---|
+| **核心代码、固件修改、离线 App、客户端** | [**PolyForm Noncommercial 1.0.0**](https://polyformproject.org/licenses/noncommercial/1.0.0/) | 免费使用、复制、修改与非商业分发；保留官方商业授权权利（上游 Omi 固件原文件保持 MIT，见 [firmware/omi_devkit_softoff/LICENSE](firmware/omi_devkit_softoff/LICENSE)） |
+| **3D 外壳、硬件设计、猫猫与搭档角色、美术、文档** | [**CC BY-NC 4.0**](https://creativecommons.org/licenses/by-nc/4.0/) | 允许复制、修改、同人二创及非商业分享，要求署名，不强制衍生作品采用相同协议 |
+| **SDK、API、扩展模块开发工具**（`sdk/` 或显式标注 MIT 的文件） | [**MIT License**](https://opensource.org/licenses/MIT) | 允许自由开发、集成、修改及商业销售，保留版权和许可声明 |
+
+### 社区与创作者行为白名单（附加许可豁免）
+
+| 行为 | 政策 |
+|---|---|
+| 视频广告收益 | ✅ 允许 |
+| 直播打赏 | ✅ 允许 |
+| 视频商业赞助 | ✅ 允许 |
+| 同人创作 | ✅ 允许 |
+| 免费分享角色素材及二创 | ✅ 允许 |
+| 其他非商业开源项目引用角色 | ✅ 允许（保留原许可与署名） |
+| 独立原创模块 / 配件销售 | ✅ 允许 |
+| 帮朋友制作设备，仅收取实际材料成本 | ✅ 允许 |
+| 企业赞助项目开发 | ✅ 允许 |
+| 学校教学、展览、研究 | ✅ 允许 |
+| 直接复制整机或预制套件销售 | ❌ 需要商业授权 |
+| 使用核心代码开发商业产品 | ❌ 需要商业授权 |
+| 直接销售角色、设计及素材 | ❌ 需要商业授权 |
+
+> **贡献代码（PR）**：提交 PR 须同意 **[CLA.md](CLA.md)** —— 贡献者**完整保留自己代码的版权与商业化权利**，同时授予 Teletine 官方非独占的使用与商业化许可（且仅限于实际提交的内容，不波及贡献者其他独立作品）。
+> **商标说明**：`Teletine / Coilfish / Teletoast / 麦克脆片` 品牌名与官方标识不得用于冒充官方或暗示官方背书。

@@ -1,6 +1,9 @@
-This firmware is derived from Based Hardware's Omi DevKit firmware (MIT License)
-with modifications and additions licensed under the Apache License, Version 2.0
-(see root LICENSE).
+This firmware is derived from Based Hardware's Omi DevKit firmware (MIT License).
+All original upstream Omi files remain under the MIT License below; all
+modifications and additions authored for Teletine ("Biscuit / 饼干") are
+licensed under the PolyForm Noncommercial License 1.0.0 (see root LICENSE —
+personal DIY and non-commercial modification welcome; commercial sale of
+pre-flashed hardware or modified kits prohibited without author permission).
 
 ================================================================================
 Upstream Omi Firmware License (MIT)

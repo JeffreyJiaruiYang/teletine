@@ -1,56 +1,110 @@
-Copyright (c) 2026 Coilfish / Teletine Author
+Copyright (c) 2026 Coilfish / Teletine Author.
+
+Teletine Gen-1 ("Biscuit / 饼干") uses a **Three-Tier Source-Available License**
+plus explicit **Creator & Community Additional Permissions**, so everyone can
+freely build, remix, create content, and contribute — while protecting official
+developer kits and original characters from unauthorized commercial cloning.
 
 ================================================================================
-1. SOURCE CODE, FIRMWARE & SCRIPTS — Apache License, Version 2.0
+1. THREE-TIER LICENSE STRUCTURE
 ================================================================================
 
-Unless otherwise noted below or in THIRD_PARTY_NOTICES.md, all original source
-code, firmware modifications, build scripts, and documentation in this
-repository are licensed under the Apache License, Version 2.0 (the "License");
-you may not use these files except in compliance with the License.
+(A) CORE CODE, FIRMWARE & APP — PolyForm Noncommercial License 1.0.0
+    Scope:
+      - Offline Android App (`app/`, excluding artwork & third-party assets)
+      - Desktop Companion Client (`client/`)
+      - Author's firmware modifications and additions (`firmware/omi_devkit_softoff/`)
+    License:
+      PolyForm Noncommercial License 1.0.0
+      https://polyformproject.org/licenses/noncommercial/1.0.0/
+    Summary:
+      Free to use, copy, modify, and share for non-commercial purposes.
+      Commercial use requires a separate written commercial license from the
+      copyright holder.
 
-You may obtain a copy of the License at:
+(B) 3D ENCLOSURES, HARDWARE DESIGNS, CHARACTERS, ARTWORK & DOCS — CC BY-NC 4.0
+    Scope:
+      - 3D enclosure CAD scripts & models (`hardware/enclosure/`)
+      - Original hand-drawn cat mascot (`app/assets/images/mascot_cat.png`,
+        `app/assets/images/cat/*`)
+      - Original companion characters & design files (`app/assets/companions/*`,
+        `design/*`)
+      - Project documentation (`docs/`, `README.md`, `AUDIO_NOISE_DIAGNOSTIC.md`)
+    License:
+      Creative Commons Attribution-NonCommercial 4.0 International (CC BY-NC 4.0)
+      https://creativecommons.org/licenses/by-nc/4.0/
+    Summary:
+      Free to copy, modify, remix, create fan works, and share non-commercially
+      with attribution. Derivative works are not forced into ShareAlike, but
+      commercial sale or exploitation of these designs, characters, or assets
+      is prohibited without a commercial license.
 
-    http://www.apache.org/licenses/LICENSE-2.0
-
-Unless required by applicable law or agreed to in writing, software distributed
-under the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR
-CONDITIONS OF ANY KIND, either express or implied. See the License for the
-specific language governing permissions and limitations under the License.
-
-================================================================================
-2. 3D ENCLOSURE CAD SCRIPTS (hardware/enclosure/) — Apache-2.0 / CC BY 4.0
-================================================================================
-
-Original parametric CAD scripts (`build.py`) and enclosure designs created by
-the author under `hardware/enclosure/` may be used under either the Apache
-License, Version 2.0 or Creative Commons Attribution 4.0 International
-(CC BY 4.0). Third-party reference models (listed in
-`hardware/enclosure/reference/README.md`) are NOT included in this repository.
-
-================================================================================
-3. ORIGINAL ARTWORK, MASCOTS & BRAND ASSETS — All Rights Reserved
-================================================================================
-
-The following original creative works are NOT covered by the open-source
-licenses above and remain All Rights Reserved by the author:
-
-  - Hand-drawn cat mascot & animations (`app/assets/images/mascot_cat.png`,
-    `app/assets/images/cat/*`)
-  - Original companion character artwork (`app/assets/companions/*`, `design/*`)
-  - The "Teletine" (麦克脆片 / 饼干), "Coilfish", and "Teletoast" brand names,
-    logos, and visual identity assets
-
-You may keep these assets intact when building and running this project for
-personal, non-commercial use. You may NOT extract, redistribute, sell, or use
-these characters, artwork, or brand names in commercial products, merchandise,
-or competing applications without explicit prior written permission from the
-author.
+(C) SDK, API & EXTENSION MODULE TOOLING — MIT License
+    Scope:
+      - Explicitly designated files placed under `sdk/` or carrying the header
+        `SPDX-License-Identifier: MIT` (protocol definitions, extension APIs,
+        and independent plugin/module developer tooling).
+    License:
+      MIT License (https://opensource.org/licenses/MIT)
+    Summary:
+      Free to develop, integrate, modify, and commercially distribute, subject
+      to retaining the copyright and MIT license notice.
 
 ================================================================================
-4. THIRD-PARTY COMPONENTS
+2. ADDITIONAL CREATOR & COMMUNITY PERMISSIONS (豁免白名单)
 ================================================================================
 
-This project incorporates and depends on open-source software, fonts, icons,
-and AI models from third parties, each governed by its respective license.
-See THIRD_PARTY_NOTICES.md for the full list of attributions and notices.
+As an explicit Additional Permission granted by the copyright holder (taking
+precedence over any narrower interpretation of "noncommercial" in Section 1),
+the following activities are **EXPLICITLY PERMITTED** with proper attribution:
+
+  ALLOWED WITHOUT COMMERCIAL LICENSE:
+  - Video ad revenue (YouTube, Bilibili, Xiaohongshu, etc.)
+  - Livestream tips / donations / superchats
+  - Sponsored videos / brand integrations featuring Teletine
+  - Fan art and non-commercial creative remixes
+  - Free sharing of character assets and derivative fan works (with attribution)
+  - Referencing characters/assets in other non-commercial open-source projects
+    (retaining the original CC BY-NC 4.0 license and attribution)
+  - Developing and selling independent original add-on modules / accessories
+    built on your own code/designs (without copying Teletine core code/shells/art)
+  - Building devices for friends and charging ONLY actual material/parts cost
+  - Corporate sponsorship or funding of open development on this project
+  - School teaching, workshops, exhibitions, and academic research
+
+  REQUIRES SEPARATE COMMERCIAL LICENSE FROM THE AUTHOR:
+  - Directly cloning/reproducing and selling complete Teletine devices or kits
+  - Using Teletine core code / firmware / app to build commercial products
+  - Directly selling Teletine characters, artwork, 3D shells, or design assets
+
+================================================================================
+3. TRADEMARKS & BRAND IDENTITY
+================================================================================
+
+The names "Teletine", "Coilfish", "Teletoast", "麦克脆片", and official brand
+marks are reserved as brand identifiers of the author. You may refer to them
+truthfully for attribution, discussion, or compatibility, but you may NOT use
+them to impersonate official products, sell unauthorized kits under these names,
+or imply official endorsement without written permission.
+
+================================================================================
+4. COMMERCIAL LICENSING & CONTRIBUTOR LICENSE AGREEMENT (CLA)
+================================================================================
+
+- The copyright holder retains exclusive commercial rights to the Teletine
+  project, including manufacturing and selling official pre-assembled Teletine
+  "Biscuit" developer kits.
+- Contributions (Pull Requests) to this repository are governed by the
+  non-exclusive Teletine Contributor License Agreement (`CLA.md`), under which
+  contributors retain full copyright to their own contributions while granting
+  the project a non-exclusive license to use and commercialize them.
+
+================================================================================
+5. THIRD-PARTY COMPONENTS
+================================================================================
+
+Upstream third-party software, firmware bases, fonts, icons, and AI models
+(including Based Hardware's Omi firmware under MIT, `battery.c` under
+Apache-2.0, Opus under BSD-3-Clause, and `sherpa-onnx` under Apache-2.0) remain
+under their respective original licenses. See `THIRD_PARTY_NOTICES.md` and
+`firmware/omi_devkit_softoff/LICENSE` for complete notices.
