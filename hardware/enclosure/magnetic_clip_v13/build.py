@@ -47,7 +47,7 @@ MAG_KEEPOUT_DIA = 11.5       # solid wall ring preserved around each magnet
 
 PCB_STANDOFF = 0.20          # restored standoff height above FLOOR (v11 was 0.40, v12 was 0.00)
 LID_PCB_PLAY = 0.20          # vertical clearance under lid retention pads (v11/v12 was 0.035)
-RELIEF_DEPTH = 0.80          # under-PCB & battery flex relief depth below FLOOR
+RELIEF_DEPTH = 1.60          # under-PCB & battery flex relief depth below FLOOR (leaves 1.80 mm = 9 solid layers!)
 
 # ============================================================
 # OTOLITH SOLID FISHBONE LOGO (from otolith_logo.py, 200x100 units)
@@ -64,16 +64,14 @@ FISH_POLYS = [
 # ============================================================
 # TEXTURE PARAMETERS (aligned to 0.20 mm PLA layers)
 # ============================================================
-# Face texture (top of clothing_plate = raised; outer face of lid = recessed)
-LOGO_H = 0.40                # 2 layers of 0.20 mm
-FACE_DOT_H = 0.40            # 2 layers of 0.20 mm
-FACE_PITCH_X = 1.70          # staggered hex-like grid X pitch
-FACE_PITCH_Y = 1.50          # staggered row Y pitch
-PLATE_DOT_BASE = 1.00        # raised frustum base width on clothing_plate
-PLATE_DOT_TOP = 0.72         # raised frustum top width (gentle draft, silky grip)
-LID_DIMPLE_W = 0.96          # recessed square dimple width on lid (clean single-pass bridge)
-FACE_INSET = ROLL + 0.55     # stay cleanly inside the R1.35 top/bottom fillet tangent
-LOGO_HALO = 1.35             # clean moat around fishbone silhouette
+# Face texture (Soda Cracker style: BOTH clothing_plate & lid use recessed fishbone + recessed round pinholes!)
+LOGO_H = 0.40                # 2 layers of 0.20 mm recessed Otolith fishbone
+CRACKER_HOLE_DIA = 1.45      # matches LED & Mic Ø1.45 mm bores so functional holes blend seamlessly!
+CRACKER_HOLE_DEPTH = 0.60    # 3 layers of 0.20 mm crisp dark biscuit pinholes (safe on 1.00 mm lid & 1.20 mm plate roof)
+CRACKER_HOLE_ROLL = 0.16     # soft baked-edge mouth bevel matching LED/Mic bores
+CRACKER_COLS_X = [5.74 + k * ((L - 2 * 5.74) / 6.0) for k in range(7)]  # 5.74 .. 37.66 (pitch 5.32 mm, col 0 = LED/Mic!)
+CRACKER_ROWS_Y = [4.40 + k * ((W - 2 * 4.40) / 4.0) for k in range(5)]  # 4.40 .. 26.60 (pitch 5.55 mm)
+LOGO_HALO = 1.85             # clean un-pierced cracker frame around fishbone silhouette
 
 # Side-wall 360-degree full-perimeter micro-dots
 SIDE_N_U = 174               # even integer around 139.53 mm perimeter -> cell_u = 0.802 mm
@@ -218,23 +216,11 @@ def build_fish_solid(cx, cy, width, z0, z1):
     return fish.clean(), polys
 
 
-def face_grid_points(cx, cy, fish_polys, inset, keep_circles=()):
-    """Staggered isotropic dot centers covering the entire rounded-rect plateau."""
+def cracker_hole_points(fish_polys, keep_circles=()):
+    """7x5 symmetric soda-cracker docking pinhole centers aligned to LED/Mic X=5.74 mm."""
     pts = []
-    # Align grid symmetrically around (L/2, W/2)
-    ny = int(math.ceil(W / FACE_PITCH_Y)) + 2
-    nx = int(math.ceil(L / FACE_PITCH_X)) + 2
-    for row in range(-ny, ny + 1):
-        y = W / 2.0 + row * FACE_PITCH_Y
-        if y < inset or y > W - inset:
-            continue
-        x_shift = (FACE_PITCH_X / 2.0) if (row % 2) else 0.0
-        for col in range(-nx, nx + 1):
-            x = L / 2.0 + col * FACE_PITCH_X + x_shift
-            if x < inset or x > L - inset:
-                continue
-            if not inside_rounded_rect(x, y, inset):
-                continue
+    for y in CRACKER_ROWS_Y:
+        for x in CRACKER_COLS_X:
             if dist_point_to_polys(x, y, fish_polys) < LOGO_HALO:
                 continue
             if any(math.hypot(x - kx, y - ky) < kr for kx, ky, kr in keep_circles):
@@ -243,58 +229,56 @@ def face_grid_points(cx, cy, fish_polys, inset, keep_circles=()):
     return pts
 
 
+def make_cracker_pinhole_cutter(z_face):
+    """Single Ø1.45 mm circular biscuit pinhole cutter with a soft 0.16 mm mouth chamfer."""
+    r = CRACKER_HOLE_DIA / 2.0
+    ch = CRACKER_HOLE_ROLL
+    # Cylinder + top chamfer frustum extending slightly past z_face for clean boolean cut
+    cyl = cq.Solid.makeCylinder(r, CRACKER_HOLE_DEPTH + 0.10, cq.Vector(0, 0, z_face - CRACKER_HOLE_DEPTH))
+    mouth = (cq.Workplane("XY", origin=(0, 0, z_face - ch))
+             .circle(r)
+             .workplane(offset=ch + 0.08)
+             .circle(r + ch + 0.08)
+             .loft(ruled=True).val())
+    return cyl.fuse(mouth).clean()
+
+
 def apply_plate_top_texture(plate):
-    """Raised solid Otolith fishbone + full-coverage raised chamfered micro-dots on clothing_plate top."""
-    cx, cy, width = L / 2.0, W / 2.0, 24.0
-    fish, polys = build_fish_solid(cx, cy, width, PLATE_H - 0.10, PLATE_H + LOGO_H)
-    # Slight 0.08 mm top chamfer on fishbone for refined feel
-    try:
-        fish = cq.Workplane(obj=fish).edges(">Z").chamfer(0.08).val()
-    except Exception:
-        pass
-    pts = face_grid_points(cx, cy, polys, inset=FACE_INSET + PLATE_DOT_BASE / 2.0)
-    dots = []
-    # Build one reusable frustum dot at origin (0,0) and translate for each point (very fast!)
-    hb, ht = PLATE_DOT_BASE / 2.0, PLATE_DOT_TOP / 2.0
-    base_prism = box(-hb, hb, -hb, hb, PLATE_H - 0.10, PLATE_H)
-    frustum = (cq.Workplane("XY", origin=(0, 0, PLATE_H))
-               .rect(PLATE_DOT_BASE, PLATE_DOT_BASE)
-               .workplane(offset=FACE_DOT_H)
-               .rect(PLATE_DOT_TOP, PLATE_DOT_TOP)
-               .loft(ruled=True).val())
-    proto = base_prism.fuse(frustum).clean()
-    for x, y in pts:
-        dots.append(proto.translate((x, y, 0)))
-    textured = plate.fuse(fish, *dots).clean()
-    return textured, len(dots)
+    """Recessed solid Otolith fishbone + recessed 7x5 soda-cracker pinholes on clothing_plate top (flush, snag-free)."""
+    cx, cy, width = L / 2.0, W / 2.0, 21.0
+    fish, polys = build_fish_solid(cx, cy, width, PLATE_H - LOGO_H, PLATE_H + 0.10)
+    pts = cracker_hole_points(polys)
+    proto = make_cracker_pinhole_cutter(PLATE_H)
+    holes = [proto.translate((x, y, 0)) for x, y in pts]
+    cut_compound = cq.Compound.makeCompound([fish, *holes])
+    textured = plate.cut(cut_compound).clean()
+    return textured, len(holes)
 
 
 def apply_lid_face_texture(lid, solids):
-    """Flat-bottom recessed solid Otolith fishbone + recessed micro-dimples on lid outer face (printed face-down)."""
-    # Place fishbone at (24.5, 15.5) with width 21.6 mm -> X[13.7, 35.3], Y[10.1, 20.9]
-    # Completely clear of LEDs (5.74, 2.35/4.51), Mic (5.74, 20.05/22.20), RST (17.16, 3.59).
-    cx, cy, width = 24.5, 15.5, 21.6
+    """Recessed solid Otolith fishbone + recessed 7x5 soda-cracker pinholes aligned to LED/Mic/RST on lid outer face."""
+    # Place fishbone at (24.5, 15.5) with width 20.4 mm -> balanced ~3 mm margin to Col 1 (11.06) & Col 6 (37.66)
+    cx, cy, width = 24.5, 15.5, 20.4
     fish, polys = build_fish_solid(cx, cy, width, H - LOGO_H, H + 0.10)
-    # Tight circular keep-outs around the 5 lid openings only (no big blank rectangle!)
+    # Functional holes naturally occupy their grid slots: LED -> (0,0), Mic -> (0,3), RST -> (2,0)
     led_a, led_b = solids[55].BoundingBox().center, solids[59].BoundingBox().center
     mic = solids[77].BoundingBox()
     mic_x = (led_a.x + led_b.x) / 2.0
     mic_span = abs(led_a.y - led_b.y)
     rst_c = solids[25].BoundingBox().center
     keep_circles = [
-        (led_a.x, led_a.y, 1.95),
-        (led_b.x, led_b.y, 1.95),
-        (mic_x, mic.center.y - mic_span / 2.0, 1.95),
-        (mic_x, mic.center.y + mic_span / 2.0, 1.95),
-        (rst_c.x, rst_c.y, 2.95),
+        (led_a.x, led_a.y, 2.60),
+        (led_b.x, led_b.y, 2.60),
+        (mic_x, mic.center.y - mic_span / 2.0, 2.60),
+        (mic_x, mic.center.y + mic_span / 2.0, 2.60),
+        (rst_c.x, rst_c.y, 3.20),
     ]
-    pts = face_grid_points(cx, cy, polys, inset=FACE_INSET + LID_DIMPLE_W / 2.0, keep_circles=keep_circles)
-    hw = LID_DIMPLE_W / 2.0
-    proto = box(-hw, hw, -hw, hw, H - FACE_DOT_H, H + 0.10)
-    dimples = [proto.translate((x, y, 0)) for x, y in pts]
-    cut_compound = cq.Compound.makeCompound([fish, *dimples])
+    pts = cracker_hole_points(polys, keep_circles=keep_circles)
+    proto = make_cracker_pinhole_cutter(H)
+    holes = [proto.translate((x, y, 0)) for x, y in pts]
+    cut_compound = cq.Compound.makeCompound([fish, *holes])
     textured = lid.cut(cut_compound).clean()
-    return textured, len(dimples)
+    return textured, len(holes)
 
 
 # ============================================================
@@ -456,7 +440,7 @@ def build_enclosure(length=25, thickness=4, centres=((9.50, 15.50), (27.50, 15.5
     for mx, my in centres:
         tray = tray.cut(disk(mx, my, MAG_DIA, FLOOR - 2.20, FLOOR + 0.02))
 
-    # 5. Deepened 0.80 mm battery channel + 0.80 mm under-PCB flex relief (flush!)
+    # 5. Deepened 1.60 mm battery channel + full rectangular under-PCB solder/flex relief (no un-sunken wedge!)
     def groove(x0, x1, y0, y1):
         return (cq.Workplane("XY", origin=((x0 + x1) / 2.0, (y0 + y1) / 2.0, FLOOR - RELIEF_DEPTH))
                 .rect(x1 - x0, y1 - y0).extrude(RELIEF_DEPTH + 0.02)
@@ -467,7 +451,7 @@ def build_enclosure(length=25, thickness=4, centres=((9.50, 15.50), (27.50, 15.5
         groove(22.50, 32.50, 5.0, 11.50),
     )
     pcb_void = (cq.Workplane("XY", origin=(0, 0, FLOOR - RELIEF_DEPTH))
-                .polyline([(10.6, 2.05), (22.2, 2.05), (22.2, 14.2), (17.7, 12.0), (10.6, 4.4)])
+                .polyline([(10.4, 2.05), (22.2, 2.05), (22.2, 14.2), (10.4, 14.2)])
                 .close().extrude(RELIEF_DEPTH + 3.0)
                 .edges("|Z").fillet(0.50).edges("<Z").fillet(0.18).val())
     combined_relief = bat_void.fuse(pcb_void)
@@ -475,8 +459,8 @@ def build_enclosure(length=25, thickness=4, centres=((9.50, 15.50), (27.50, 15.5
         combined_relief = combined_relief.cut(disk(mx, my, MAG_KEEPOUT_DIA, FLOOR - RELIEF_DEPTH - 0.2, 7.0))
     tray = tray.cut(combined_relief).clean()
 
-    # Verify both battery and under-PCB reliefs reach full 0.80 mm depth
-    for px, py in ((13.0, 3.5), (17.0, 6.0), (19.0, 9.0), (20.7, 8.0), (22.0, 6.0), (30.0, 4.0)):
+    # Verify both battery and under-PCB reliefs reach full 1.60 mm depth (including formerly un-sunken wedge!)
+    for px, py in ((13.0, 3.5), (13.0, 7.5), (17.0, 6.0), (19.0, 9.0), (20.7, 8.0), (22.0, 6.0), (30.0, 4.0)):
         assert tray.isInside((px, py, FLOOR - RELIEF_DEPTH - 0.02)), (px, py)
         assert not tray.isInside((px, py, FLOOR - RELIEF_DEPTH + 0.02)), (px, py)
     assert tray.isInside((34.0, 20.0, FLOOR - 0.01))
@@ -516,8 +500,8 @@ def build_enclosure(length=25, thickness=4, centres=((9.50, 15.50), (27.50, 15.5
     lid = lid.cut(chamber)
     for dy in (-mic_span / 2.0, mic_span / 2.0):
         my = mic.center.y + dy
-        lid = lid.cut(disk(mic_cx, my, 1.35, mic.zmax + 0.08, H + 0.1))
-        lid = soften_bore(lid, mic_cx, my, 0.675, 0.16, H)
+        lid = lid.cut(disk(mic_cx, my, 1.45, mic.zmax + 0.08, H + 0.1))
+        lid = soften_bore(lid, mic_cx, my, 0.725, 0.16, H)
 
     # 8. RST button & guide bore (v12 upgraded tip + guide, dynamically aligned to switch Z)
     sw_b = switch.BoundingBox()
@@ -636,7 +620,7 @@ def write_docs(folder, length, thickness, centres, x_centered, version_label, ex
 - **+X（长边 `0 → 43.4 mm`，中心 `21.7`）**：左（主板仓）→ 右（电池仓）。
 - **+Y（短边 `0 → 31.0 mm`，中心 `15.5`）**：近（USB 开口边 `Y=0`）→ 远（无孔长边 `Y=31.0`）。
 - **+Z（厚度 `0 → 10.2 mm`）**：磁吸滑动接触面（`Z=0`）→ 顶盖外表面（`Z=10.2`）。
-- **背片（`clothing_plate`）**：滑动接触面在 `Z=0`（打印时朝 PEI 板，**底面蒙皮薄至 `0.40 mm` 方便拆出磁铁回收**），突起鱼骨手感面在 `Z=3.8`（顶层实心封顶 `1.20 mm` + 突起 `0.40 mm`，总厚 `4.2 mm`）。
+- **背片（`clothing_plate`）**：滑动接触面在 `Z=0`（打印时朝 PEI 板，**底面蒙皮薄至 `0.40 mm` 方便拆出磁铁回收**），苏打饼干内凹面在 `Z=3.8`（纯平无凸起不勾衣服，总厚 `3.8 mm`）。
 
 ## 本版核心改动
 
@@ -644,12 +628,11 @@ def write_docs(folder, length, thickness, centres, x_centered, version_label, ex
 2. **磁铁蒙皮与可回收设计（总隔距 `1.60 mm`）**：
    - **主壳底面蒙皮 `1.20 mm`**（6 层，抗摔不透印；磁铁从内部放入用薄胶带固定，撕胶带即可随时无损回收）。
    - **衣服端背片底面蒙皮 `0.40 mm`**（仅 2 层 PLA，紧贴 PEI 打印平整耐磨；回收磁铁时用美工刀从底面轻轻划开这 2 层薄皮即可无损取出磁铁）；**顶面保留 `1.20 mm`（6 层）厚封顶**，保证顶部桥接不塌陷、实心突起鱼骨和微凸点表面完美。
-3. **主板下排线槽加深至 `0.80 mm`**：与电池侧凹槽完全齐平（底壁仍保留 `2.60 mm` 实心厚度），消除排线顶起。
-4. **恢复 `0.20 mm` 主板垫高柱 + `0.20 mm` 顶盖垂直旷量**：主板底面抬高 `0.20 mm`（排线区总净空达 `1.00 mm`），同步抬高 USB 开口与 RST 按键对准，并放宽顶盖压柱至 `0.20 mm` 旷量、侧向留 `0.20 mm` 旷量，不再顶起结构。
-5. **实心耳石鱼骨 Logo + 360° 全周防滑微凸点**：
-   - **背片外顶面（朝上打印）**：按原版比例实心三角头 + 脊椎 + 3 肋骨 + 实心三角尾，整体突起 `0.40 mm`（2 层），四周铺满带斜坡的防滑微凸点阵（360° 推转抓握）。
-   - **顶盖外表面（朝下贴 PEI 板打印）**：同比例实心鱼骨平底内凹 `0.40 mm` + 全表面内凹微点阵（仅紧贴 LED/麦克风/RST 孔周避让，0.96 mm 跨度单线桥接干净）。
-   - **四面侧墙 + 四个 R5.4 圆角全周微凸点**：360° 连续棋盘格防滑微凸点（凸出 `0.25 mm`、两侧 `0.15 mm` 导坡），仅跳过 USB 口与撬槽本身，无大块空白矩形。
+3. **主板下与电池走线槽全开并加深至 `1.60 mm`**：补齐原主板底面未下沉的三角区，整体与电池侧凹槽齐平加深至 `1.60 mm`（底壁仍保留 `1.80 mm` = 9 层实心厚度），彻底消除焊点与排线顶起。
+4. **恢复 `0.20 mm` 主板垫高柱 + `0.20 mm` 顶盖垂直旷量**：主板底面抬高 `0.20 mm`（排线/焊点区总净空达 `1.80 mm`），同步抬高 USB 开口与 RST 按键对准，并放宽顶盖压柱至 `0.20 mm` 旷量、侧向留 `0.20 mm` 旷量，不再顶起结构。
+5. **苏打饼干双面内凹外观 + 360° 夹心侧边微凸点**：
+   - **顶盖与背片统一苏打饼干风**：均采用平底内凹 `0.40 mm` 实心耳石鱼骨 Logo + `7 × 5` 对称 `Ø1.45 mm`（深 `0.60 mm`、带柔和孔口倒角）苏打饼干圆针孔阵；最左列（`X = 5.74 mm`）与 LED / 麦克风双孔严格共线且孔径一致，让功能开孔自然融进饼干洞洞里，背片无任何凸起、不勾衣服。
+   - **四面侧墙 + 四个 R5.4 圆角全周微凸点**：360° 连续棋盘格防滑微凸点（凸出 `0.25 mm`、两侧 `0.15 mm` 导坡），像夹心饼干压边一样兼具抓握感与辨识度。
 
 ## 3D 打印建议（PLA / 0.4 mm 喷嘴）
 
