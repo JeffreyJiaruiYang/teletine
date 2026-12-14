@@ -18,12 +18,12 @@ REF = OUT.parent / "reference" / "XIAO-nRF52840 v15.step"
 # ============================================================
 # SHELL & MECHANICAL PARAMETERS (mm)
 # ============================================================
-L, W, H = 43.4, 31.0, 9.2
+L, W, H = 43.4, 31.0, 9.6
 CORNER, ROLL = 5.4, 1.15
-TRAY_BOTTOM = 0.20           # assembled height = H_var - TRAY_BOTTOM = 9.0 mm (25x20x4) / 10.0 mm (27x20x5)
+TRAY_BOTTOM = 0.20           # assembled height = H - TRAY_BOTTOM = 9.4 mm (standard 502025 200 mAh battery!)
 TRAY_BOTTOM_SKIN = 0.60      # 3 layers of 0.20 mm on tray bottom (+37% magnetic snap for N35; total gap g = 1.00 mm!)
 FLOOR = TRAY_BOTTOM + TRAY_BOTTOM_SKIN + 2.20  # 3.00 mm PCB & battery floor datum (bottom thickness = 2.80 mm)
-PLATE_H = 3.60               # clothing_plate thickness (0.40 thin bottom skin, 2.20 magnet pocket, 1.00 top roof)
+PLATE_H = 3.60               # clothing_plate thickness = top lid thickness (3.60 mm symmetric sandwich biscuit!)
 PLATE_BOTTOM_SKIN = 0.40     # 2 layers of 0.20 mm on PEI bed -> smooth slide & easy knife-cut magnet recovery!
 PLATE_MAG_TOP = PLATE_BOTTOM_SKIN + 2.20  # 2.60 mm -> pause here to insert magnets (1.00 mm = 5-layer solid roof!)
 MAG_DIA = 10.3               # Ø10x2 mm magnet pocket diameter
@@ -32,6 +32,7 @@ MAG_KEEPOUT_DIA = 11.5       # solid wall ring preserved around each magnet
 PCB_STANDOFF = 0.20          # standoff height above FLOOR
 LID_PCB_PLAY = 0.20          # vertical clearance under lid retention pads
 RELIEF_DEPTH = 2.00          # deep 2.00 mm flex/solder bay below FLOOR (2.20 mm under PCB; leaves 0.80 mm = 4 solid layers!)
+BAT_LEN, BAT_THICK = 27.0, 5.0  # Standard 502025 (200 mAh, 27x20x5 mm incl. protection board; use 1 mm foam for thinner cells)
 
 # ============================================================
 # OTOLITH SOLID FISHBONE LOGO (from otolith_logo.py, 200x100 units)
@@ -337,11 +338,11 @@ def apply_biscuit_scallop_edge(shape, z0, z1, flat_x_windows=()):
 # ============================================================
 # CORE ENCLOSURE BUILDER
 # ============================================================
-def build_enclosure(length=25, thickness=4, centres=((14.70, 15.50), (28.70, 15.50)), x_centered=True, with_textures=True):
-    """Build all 4 parts + verification for a given battery size and magnet center coordinates."""
+def build_enclosure(length=27, thickness=5, centres=CENTRES, x_centered=True, with_textures=True):
+    """Build all 4 parts + verification for the standard 502025 (200 mAh) Biscuit enclosure."""
     length_gain = length - 25
-    thickness_gain = thickness - 4
-    lid_h = H + thickness_gain  # 9.00 mm (assembled 8.80 mm) for 25x20x4; 10.00 mm (9.80 mm) for 27x20x5
+    thickness_gain = thickness - 5
+    lid_h = H + thickness_gain  # 9.60 mm (assembled 9.40 mm) for standard 502025 (27x20x5 mm)
 
     # 1. Load & position Seeed XIAO nRF52840 Sense STEP at PCB_STANDOFF above FLOOR
     source = cq.importers.importStep(str(REF)).val()
@@ -371,9 +372,9 @@ def build_enclosure(length=25, thickness=4, centres=((14.70, 15.50), (28.70, 15.
     port = box(port_bounds.xmin - 0.20, port_bounds.xmax + 0.20, -2.0, 1.42, usb_z0 - 0.001, port_bounds.zmax + 0.20)
     usb_inside = relief(usb, 0.22, 0.22, usb_z0 - 0.10).intersect(box(0, L, 1.10, W, 0, lid_h))
 
-    # 2. Battery envelope & rounded cavity
-    cell = box(21.05, 41.05, 2.0, 27.0 + length_gain, FLOOR, FLOOR + 4.0 + thickness_gain)
-    cell_space = box(20.80, 41.30, 1.75, 27.25 + length_gain, FLOOR, FLOOR + 4.40 + thickness_gain)
+    # 2. Standard 502025 (200 mAh, 27x20x5 mm) battery envelope & rounded cavity (+0.35 mm swelling clearance -> Z=8.35)
+    cell = box(21.05, 41.05, 2.0, 27.0 + length_gain, FLOOR, FLOOR + thickness)
+    cell_space = box(20.80, 41.30, 1.75, 27.25 + length_gain, FLOOR, FLOOR + thickness + 0.35)
     cell_space = (cq.Workplane(obj=cell_space)
                   .edges("|Z").fillet(0.50).edges("<Z").fillet(0.14).edges(">Z").fillet(0.25).val())
 
@@ -406,8 +407,8 @@ def build_enclosure(length=25, thickness=4, centres=((14.70, 15.50), (28.70, 15.
     for i in (25, 33, 52, 53, 54, 55, 59, 76):
         lid = lid.cut(relief(solids[i], 0.23, 0.30, usb_z0 - 0.10))
 
-    # Flex corridor above battery & across partition (leaves 1.20 mm = 6 layers ceiling!)
-    flex_top_h = (thickness + 0.80)  # 4.80 -> Z=7.80 (t=4), 5.80 -> Z=8.80 (t=5)
+    # Wire crossing corridor across partition (battery wires route on tray side, keeping 1.25 mm solid lid roof!)
+    flex_top_h = thickness + 0.35  # 5.35 -> Z=8.35 (leaves 1.25 mm = 6 layers ceiling, 0.85 mm under 0.40 mm stamp!)
     channel = (cq.Workplane("XY", origin=(28.75, 10.75, FLOOR))
                .rect(21.5, 10.0).extrude(flex_top_h)
                .edges("|Z").fillet(1.0).edges(">Z").fillet(0.30).val())
@@ -559,9 +560,9 @@ def build_enclosure(length=25, thickness=4, centres=((14.70, 15.50), (28.70, 15.
     plug = box(port_bounds.xmin - 0.19, port_bounds.xmax + 0.19, -1.0, port_bounds.ymin, usb_z0 + 0.01, port_bounds.zmax + 0.19)
     for name in ("lid", "tray"):
         clear(parts[name], plug, "USB plug entry " + name)
-    # Verify flex corridor above battery
+    # Verify battery headroom (0.35 mm swelling clearance above 5.0 mm 502025 cell)
     top = FLOOR + thickness
-    clear(lid, box(20.95, 38.1, 6.85, 14.65, top, top + 0.80), "battery flex corridor")
+    clear(lid, box(20.95, 38.1, 6.85, 14.65, top, top + 0.34), "battery headroom")
     # Verify snap engagement
     assert lid.translate((0, 0, 0.32)).intersect(tray).Volume() > 0.02, "snap engagement too weak"
     # Verify Y symmetry (always required so contact-to-contact flip aligns!), plus X symmetry if x_centered
@@ -592,26 +593,25 @@ def write_docs(folder, length, thickness, centres, x_centered, version_label, ex
         if x_centered else
         "两片接触面对贴（沿 USB/远边轴翻转合拢）时，**四边完全对齐**，彻底解决 v11 远近偏 1 mm 导致翻转错位 2 mm 的问题。"
     )
-    (folder / "装配说明.md").write_text(f"""# Omi 无限位磁力推牌外壳 · {version_label}（{length} × 20 × {thickness} mm 电池版）
+    (folder / "装配说明.md").write_text(f"""# Teletine 一代「饼干」磁力推牌外壳 · {version_label}（标准 502025 / 200 mAh 电池版）
 
 ## 统一坐标系约定（后续沟通基准）
 
 将设备**顶盖朝上、USB-C 口朝向自己**放置：
 - **+X（长边 `0 → 43.4 mm`，中心 `21.7`）**：左（主板仓）→ 右（电池仓）。
 - **+Y（短边 `0 → 31.0 mm`，中心 `15.5`）**：近（USB 开口边 `Y=0`）→ 远（无孔长边 `Y=31.0`）。
-- **+Z（厚度 `0 → {H + (thickness - 4) - TRAY_BOTTOM:.1f} mm`）**：磁吸滑动接触面（`Z=0`）→ 顶盖外表面（`Z={H + (thickness - 4) - TRAY_BOTTOM:.1f}`）。
-- **背片（`clothing_plate`）**：滑动接触面在 `Z=0`（打印时朝 PEI 板，**底面蒙皮薄至 `0.40 mm` 方便拆出磁铁回收**），饼干压纹面在 `Z={PLATE_H:.1f}`（纯平无凸起不勾衣服，总厚 `{PLATE_H:.1f} mm`）。
+- **+Z（厚度 `0 → {H - TRAY_BOTTOM:.1f} mm`）**：磁吸滑动接触面（`Z=0`）→ 顶盖外表面（`Z={H - TRAY_BOTTOM:.1f}`）。
+- **对称夹心比例**：顶盖饼干皮 **`{PLATE_H:.1f} mm`** + 中间光滑夹心底壳 **`{H - TRAY_BOTTOM - PLATE_H:.1f} mm`** + 衣服背片饼干皮 **`{PLATE_H:.1f} mm`**（三片合体总厚 **`{H - TRAY_BOTTOM + PLATE_H:.1f} mm`**）。
 
 ## 本版核心改动
 
-1. **磁铁布局**：两枚 Ø10 × 2 mm 磁铁位于 `({mx1:.2f}, {my1:.2f})` 与 `({mx2:.2f}, {my2:.2f})`，{align_desc}。{extra_note}
-2. **磁铁薄皮强吸方案（总隔距 `1.00 mm`，N35 吸力提升 +37%）**：
+1. **统一采用 `502025`（200 mAh，含保护板约 27 × 20 × 5 mm）单标准电池仓**：与 XIAO 主板背面高度齐平，去掉顶部冗余走线空隙，整机瘦身至 **`{H - TRAY_BOTTOM:.1f} mm`**；如需兼容更薄的 4 mm 小电池，在电池背面垫一层 `1 mm` 薄泡棉即可。
+2. **磁铁布局**：两枚 Ø10 × 2 mm 磁铁位于 `({mx1:.2f}, {my1:.2f})` 与 `({mx2:.2f}, {my2:.2f})`，{align_desc}。{extra_note}
+3. **磁铁薄皮强吸方案（总隔距 `1.00 mm`，N35 吸力提升 +37%）**：
    - **主壳底面蒙皮减薄至 `0.60 mm`**（3 层 `0.20 mm` PLA，不透印且吸力大幅增强；磁铁从内部放入用薄胶带固定，撕胶带即可随时无损回收）。
    - **衣服端背片底面蒙皮 `0.40 mm`**（仅 2 层 PLA，紧贴 PEI 打印平整耐磨；回收磁铁时用美工刀从底面轻轻划开即可无损取出）；**顶面保留 `1.00 mm`（5 层）封顶**（压纹处仍留 `0.60 mm` = 3 层）。
-3. **超薄机身 + 磁铁周 `2.00 mm` 深排线仓**：25×20×4 小电池版整机厚度从 `10.2 mm` 瘦身至 **`9.0 mm`**（连衣服片合体仅 `12.6 mm`）；主板与电池下方排线避让槽拓宽并挖深至 **`2.00 mm`**（主板底面总净空 **`2.20 mm`**，轻松容纳高出约 2 mm 的电池排线，底壁仍留 `0.80 mm` = 4 层实心 PLA）。
-4. **恢复 `0.20 mm` 主板垫高柱 + `0.20 mm` 顶盖垂直旷量**：主板底面抬高 `0.20 mm`（排线/焊点区总净空达 `1.80 mm`），同步抬高 USB 开口与 RST 按键对准，并放宽顶盖压柱至 `0.20 mm` 旷量、侧向留 `0.20 mm` 旷量，不再顶起结构。
-5. **鱼骨夹心饼干**：顶盖、衣服片的鱼骨宽 18.8 mm，独立圆角印框，四瓣花、菱形和短齿边全部下凹 0.40 mm。顶盖为双 LED 孔、双麦孔和复位孔留白。底壳素面作为夹心。建议两片使用同色哑光可可或焦糖色，底壳用奶油白。
-   - 顶盖朝下时请检查切片预览，尤其鱼骨头尾的短桥、首层膨胀和压纹开口。磁铁上方的衣服片装饰处剩余 0.80 mm 材料。
+4. **磁铁周 `2.00 mm` 深排线仓**：主板与电池下方排线避让槽拓宽并挖深至 **`2.00 mm`**（主板底面总净空 **`2.20 mm`**，轻松容纳高出约 2 mm 的电池红黑排线与胶带，底壁仍留 `0.80 mm` = 4 层实心 PLA）。
+5. **对称鱼骨夹心饼干**：顶盖与衣服背片严格等厚（`3.60 mm`），均采用 52 波连续柔和饼干压边与内凹 0.40 mm 耳石鱼骨印框花纹；中间底壳保持 100% 光滑素面夹心层。推荐**白色打顶盖+衣服背片、橙色打中间底壳+按键**（切达芝士夹心苏打饼干配色）。
 
 ## 3D 打印建议（PLA / 0.4 mm 喷嘴）
 
@@ -629,18 +629,17 @@ def write_docs(folder, length, thickness, centres, x_centered, version_label, ex
 """, encoding="utf8")
 
 
-def export_variant(out_root, length, thickness, centres, x_centered, version_prefix, extra_note=""):
-    tag = f"{length}x20x{thickness}"
-    folder = out_root / tag
+def export_variant(out_root, length=27, thickness=5, centres=CENTRES, x_centered=True, version_prefix="v13-biscuit-502025", extra_note=""):
+    folder = out_root
     folder.mkdir(parents=True, exist_ok=True)
-    version = f"{version_prefix}-{tag}"
-    print(f"Building {version} (centres={centres}, plate_skin={PLATE_BOTTOM_SKIN} mm)...")
+    version = version_prefix
+    print(f"Building {version} (502025 {length}x20x{thickness}, centres={centres}, tray_skin={TRAY_BOTTOM_SKIN}, plate_skin={PLATE_BOTTOM_SKIN} mm)...")
     parts, solids, cell, stats = build_enclosure(length, thickness, centres=centres, x_centered=x_centered, with_textures=True)
     print("  Texture stats:", stats)
 
     write_docs(folder, length, thickness, centres, x_centered, version_prefix.upper(), extra_note)
 
-    assembly = cq.Assembly(name="Omi " + version.upper())
+    assembly = cq.Assembly(name="Teletine " + version.upper())
     for name, s in parts.items():
         assembly.add(s.translate((0, W + 6.0, 0)) if name == "clothing_plate" else s, name=name)
         export_s = s.rotate((0, 0, 0), (1, 0, 0), 180) if name in ("lid", "rst") else s
@@ -651,10 +650,10 @@ def export_variant(out_root, length, thickness, centres, x_centered, version_pre
         print(f"  Exported {p.name} ({p.stat().st_size // 1024} KB)")
 
     assembly.add(cq.Compound.makeCompound(solids), name="Reference_XIAO")
-    assembly.add(cell, name="Battery_envelope")
+    assembly.add(cell, name="Battery_502025_envelope")
     assembly.export(str(folder / "assembly.step"))
 
-    zip_path = folder / f"omi-clip-{version}-print.zip"
+    zip_path = folder / f"teletine-{version}-print.zip"
     with ZipFile(zip_path, "w", ZIP_DEFLATED) as archive:
         for path in [*(folder / (n + ".stl") for n in parts), folder / "装配说明.md"]:
             archive.write(path, path.name)
@@ -665,9 +664,4 @@ def export_variant(out_root, length, thickness, centres, x_centered, version_pre
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("length", type=int, choices=(25, 27), nargs="?")
-    options = parser.parse_args()
-    for length, thickness in ((25, 4), (27, 5)):
-        if options.length in (None, length):
-            export_variant(OUT, length, thickness, CENTRES, True, "v13-biscuit")
+    export_variant(OUT, 27, 5, CENTRES, True, "v13-biscuit-502025")
