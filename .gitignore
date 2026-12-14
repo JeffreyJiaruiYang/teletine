@@ -49,7 +49,9 @@ firmware/**/build/
 *.exe
 
 # ---- 4. Generated 3D CAD / Slicer Exports (reproducible via build.py) ----
-# Keep all *.py scripts, *.md docs, preview *.png, and hardware/enclosure/reference/
+# Only the v13 biscuit is published. Earlier designs and experiments stay local.
+/hardware/enclosure/legacy/
+/hardware/enclosure/magnetic_clip_v13_magnet_test/
 hardware/enclosure/**/*.stl
 hardware/enclosure/**/*.step
 hardware/enclosure/**/*.stp

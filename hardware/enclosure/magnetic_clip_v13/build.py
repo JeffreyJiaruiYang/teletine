@@ -1,26 +1,10 @@
-"""Omi magnetic fidget-slider enclosure v13 (PLA 3D-printable).
+"""Teletine v13 sandwich biscuit, CadQuery 2.6.1.
 
-Coordinate system (device held lid-up, USB facing observer):
-  +X (0 -> 43.4, center 21.7): long axis, left (PCB) -> right (battery)
-  +Y (0 -> 31.0, center 15.5): short axis, USB edge (Y=0) -> far edge (Y=31.0)
-  +Z (0 -> 10.4; tray bottom at 0.20, total height 10.2): sliding contact face -> lid outer face
-  clothing_plate: sliding contact face at Z=0 (PEI bed), raised Otolith logo face at Z=3.80 (top).
-
-Key improvements over v12:
-  1. Under-PCB flex/solder relief deepened from 0.40 mm to 0.80 mm (flush with battery groove).
-  2. Restored 0.20 mm PCB standoff pads (solid floor outside magnet & cable cutouts) + 0.20 mm
-     vertical lid retention clearance (fixed v12's residual 0.035 mm lid clamps) and 0.20 mm XY play;
-     USB aperture and RST button shifted +0.20 mm to match.
-  3. Exact solid Otolith fishbone logo (solid triangular head, spine, 3 ribs, solid triangular tail):
-     - Raised (+0.40 mm) on clothing_plate top face (printed face-up) + full-coverage raised
-       staggered grip micro-dots.
-     - Flat-bottom recessed (-0.40 mm) on lid outer face (printed face-down on PEI) + full-coverage
-       recessed micro-dimples (tight contour keep-outs around LED/Mic/RST/fishbone).
-  4. Full 360-degree perimeter side-wall micro-dot texture wrapping continuously around all 4 walls
-     and R5.4 corners on tray, lid, and clothing_plate (only individual dots touching USB/pry cut omitted).
-  5. Parameterized magnet pitch (default 18.0 mm for v13; 14.0 mm physics-optimized smooth-slide
-     pitch used in magnetic_clip_v13_magnet_test).
+Run build.py for both sizes, or build.py 25 / build.py 27 for one size.
+Lid up, USB facing the observer. The tray starts at Z=0.20, the clothing
+plate at Z=0. Both outer faces carry the same recessed fishbone seal.
 """
+import argparse
 from collections import Counter
 from pathlib import Path
 import math
@@ -64,15 +48,6 @@ FISH_POLYS = [
 # ============================================================
 # TEXTURE PARAMETERS (aligned to 0.20 mm PLA layers)
 # ============================================================
-# Face texture (Soda Cracker style: BOTH clothing_plate & lid use recessed fishbone + recessed round pinholes!)
-LOGO_H = 0.40                # 2 layers of 0.20 mm recessed Otolith fishbone
-CRACKER_HOLE_DIA = 1.45      # matches LED & Mic Ø1.45 mm bores so functional holes blend seamlessly!
-CRACKER_HOLE_DEPTH = 0.60    # 3 layers of 0.20 mm crisp dark biscuit pinholes (safe on 1.00 mm lid & 1.20 mm plate roof)
-CRACKER_HOLE_ROLL = 0.16     # soft baked-edge mouth bevel matching LED/Mic bores
-CRACKER_COLS_X = [5.74 + k * ((L - 2 * 5.74) / 6.0) for k in range(7)]  # 5.74 .. 37.66 (pitch 5.32 mm, col 0 = LED/Mic!)
-CRACKER_ROWS_Y = [4.40 + k * ((W - 2 * 4.40) / 4.0) for k in range(5)]  # 4.40 .. 26.60 (pitch 5.55 mm)
-LOGO_HALO = 1.85             # clean un-pierced cracker frame around fishbone silhouette
-
 # Side-wall 360-degree continuous subtle soda-cracker scalloped edge (lid & clothing_plate only; tray stays smooth!)
 BISCUIT_WAVES = 52           # 52 gentle waves around 139.53 mm perimeter -> pitch 2.68 mm (classic soda cracker!)
 BISCUIT_WAVE_AMP = 0.24      # subtle +0.24 mm rounded biscuit edge undulation
@@ -150,19 +125,6 @@ def check_mesh(path):
     assert all(n == 1 and edges[b, a] == 1 for (a, b), n in edges.items()), path
 
 
-# ============================================================
-# 2D DISTANCE HELPERS (ROUNDED RECT & OTOLITH POLYGONS)
-# ============================================================
-def inside_rounded_rect(x, y, inset):
-    """True if (x, y) is inside the outer shell inset by `inset`."""
-    rx = L / 2.0 - inset
-    ry = W / 2.0 - inset
-    r = max(0.2, CORNER - inset)
-    dx = max(0.0, abs(x - L / 2.0) - (rx - r))
-    dy = max(0.0, abs(y - W / 2.0) - (ry - r))
-    return dx * dx + dy * dy <= r * r
-
-
 def fish_world_polys(cx, cy, width):
     """Map FISH_POLYS (200x100) into world XY centered at (cx, cy) with given width."""
     s = width / 200.0
@@ -171,37 +133,6 @@ def fish_world_polys(cx, cy, width):
     return [[(x0 + px * s, y0 + (100.0 - py) * s) for px, py in poly] for poly in FISH_POLYS]
 
 
-def dist_point_to_polys(x, y, polys):
-    """Exact 2D distance from (x, y) to union of convex polygons (0 if inside)."""
-    best = 1e9
-    for poly in polys:
-        # Signed area for orientation
-        n = len(poly)
-        area = sum(poly[i][0] * poly[(i + 1) % n][1] - poly[(i + 1) % n][0] * poly[i][1] for i in range(n))
-        sgn = 1.0 if area >= 0 else -1.0
-        inside = True
-        dmin = 1e9
-        for i in range(n):
-            ax, ay = poly[i]
-            bx, by = poly[(i + 1) % n]
-            ex, ey = bx - ax, by - ay
-            px, py = x - ax, y - ay
-            if (ex * py - ey * px) * sgn < 0:
-                inside = False
-            t = max(0.0, min(1.0, (px * ex + py * ey) / (ex * ex + ey * ey)))
-            d = math.hypot(px - t * ex, py - t * ey)
-            if d < dmin:
-                dmin = d
-        if inside:
-            return 0.0
-        if dmin < best:
-            best = dmin
-    return best
-
-
-# ============================================================
-# OTOLITH SOLID FISHBONE & FACE MICRO-DOT TEXTURES
-# ============================================================
 def build_fish_solid(cx, cy, width, z0, z1):
     """Solid union of head, spine, 3 ribs, and tail extruded from z0 to z1."""
     polys = fish_world_polys(cx, cy, width)
@@ -214,73 +145,87 @@ def build_fish_solid(cx, cy, width, z0, z1):
     return fish.clean(), polys
 
 
-def cracker_hole_points(fish_polys, keep_circles=()):
-    """7x5 symmetric soda-cracker docking pinhole centers aligned to LED/Mic X=5.74 mm."""
-    pts = []
-    for y in CRACKER_ROWS_Y:
-        for x in CRACKER_COLS_X:
-            if dist_point_to_polys(x, y, fish_polys) < LOGO_HALO:
-                continue
-            if any(math.hypot(x - kx, y - ky) < kr for kx, ky, kr in keep_circles):
-                continue
-            pts.append((x, y))
-    return pts
+CX, CY = L/2, W/2
+CENTRES = ((9.50,15.50),(27.50,15.50))
+DEPTH = .40
 
+def biscuit_border():
+    # Sample the inset path itself, not the longer outer rim. Keep the
+    # distance between neighbouring cuts consistent through the corners.
+    for i in range(16):
+        x = CORNER + (L-2*CORNER)*i/15
+        for y in (2.6,W-2.6):
+            yield x,y,90
+    for i in range(11):
+        y = CORNER + (W-2*CORNER)*i/10
+        for x in (2.6,L-2.6):
+            yield x,y,0
+    for sx in (-1,1):
+        for sy in (-1,1):
+            yield (CX+sx*(CX-CORNER+2.8/math.sqrt(2)),
+                   CY+sy*(CY-CORNER+2.8/math.sqrt(2)),45*sx*sy)
 
-def make_cracker_pinhole_cutter(z_face):
-    """Single Ø1.45 mm circular biscuit pinhole cutter with a soft 0.16 mm mouth chamfer."""
-    r = CRACKER_HOLE_DIA / 2.0
-    ch = CRACKER_HOLE_ROLL
-    # Cylinder + top chamfer frustum extending slightly past z_face for clean boolean cut
-    cyl = cq.Solid.makeCylinder(r, CRACKER_HOLE_DEPTH + 0.10, cq.Vector(0, 0, z_face - CRACKER_HOLE_DEPTH))
-    mouth = (cq.Workplane("XY", origin=(0, 0, z_face - ch))
-             .circle(r)
-             .workplane(offset=ch + 0.08)
-             .circle(r + ch + 0.08)
-             .loft(ruled=True).val())
-    return cyl.fuse(mouth).clean()
+def biscuit_tools(z, apertures):
+    def wp(x,y):
+        return cq.Workplane('XY',origin=(x,y,z-DEPTH))
+    def slot(x,y,length,width,angle):
+        return wp(x,y).slot2D(length,width,angle).extrude(DEPTH+.1).val()
+    def free(x,y,r):
+        return all(math.hypot(x-a,y-b) >= r+rad+.58 for a,b,rad in apertures)
+    def frame(w,h,r):
+        return wp(CX,CY).rect(w,h).extrude(DEPTH+.1).edges('|Z').fillet(r).val()
+    fish,_ = build_fish_solid(CX,CY,18.8,z-DEPTH,z+.10)
+    seal = frame(26.6,14.4,5.4).cut(frame(24.8,12.6,4.5))
+    assert fish.distance(seal)>1.1
+    cuts=[fish,seal]
+    for x,y,a in biscuit_border():
+        if free(x,y,.84):
+            cuts.append(slot(x,y,1.68,.86,a))
+    def flower(x,y):
+        petals=[]
+        for a in (45,135,225,315):
+            t=math.radians(a)
+            px,py=x+1.42*math.cos(t),y+1.42*math.sin(t)
+            if not free(px,py,.88):
+                return
+            petals.append(slot(px,py,1.58,1.00,a))
+        cuts.extend(petals)
+    def diamond(x,y):
+        if free(x,y,1.16):
+            cuts.append(wp(x,y).rect(1.62,1.62).extrude(DEPTH+.1)
+                        .edges('|Z').fillet(.32).val().rotate((x,y,0),(x,y,1),45))
+    for y in (5.86,W-5.86):
+        for x in (6.20,11.6,CX,L-11.6,L-6.20):
+            flower(x,y)
+        for x in (16.94,L-16.94):
+            diamond(x,y)
+    for x in (5.96,L-5.96):
+        flower(x,CY)
+        for y in (10.65,W-10.65):
+            diamond(x,y)
+    for c in cuts[2:]:
+        assert c.distance(seal)>.58, c.Center()
+    return cuts
 
-
-def apply_plate_top_texture(plate):
-    """Recessed solid Otolith fishbone + recessed 7x5 soda-cracker pinholes on clothing_plate top (flush, snag-free)."""
-    cx, cy, width = L / 2.0, W / 2.0, 21.0
-    fish, polys = build_fish_solid(cx, cy, width, PLATE_H - LOGO_H, PLATE_H + 0.10)
-    pts = cracker_hole_points(polys)
-    proto = make_cracker_pinhole_cutter(PLATE_H)
-    holes = [proto.translate((x, y, 0)) for x, y in pts]
-    cut_compound = cq.Compound.makeCompound([fish, *holes])
-    textured = plate.cut(cut_compound).clean()
-    return textured, len(holes)
-
-
-def apply_lid_face_texture(lid, solids):
-    """Recessed solid Otolith fishbone + recessed 7x5 soda-cracker pinholes aligned to LED/Mic/RST on lid outer face."""
-    # Place fishbone at (24.5, 15.5) with width 20.4 mm -> balanced ~3 mm margin to Col 1 (11.06) & Col 6 (37.66)
-    cx, cy, width = 24.5, 15.5, 20.4
-    fish, polys = build_fish_solid(cx, cy, width, H - LOGO_H, H + 0.10)
-    # Functional holes naturally occupy their grid slots: LED -> (0,0), Mic -> (0,3), RST -> (2,0)
-    led_a, led_b = solids[55].BoundingBox().center, solids[59].BoundingBox().center
-    mic = solids[77].BoundingBox()
-    mic_x = (led_a.x + led_b.x) / 2.0
-    mic_span = abs(led_a.y - led_b.y)
-    rst_c = solids[25].BoundingBox().center
-    keep_circles = [
-        (led_a.x, led_a.y, 2.60),
-        (led_b.x, led_b.y, 2.60),
-        (mic_x, mic.center.y - mic_span / 2.0, 2.60),
-        (mic_x, mic.center.y + mic_span / 2.0, 2.60),
-        (rst_c.x, rst_c.y, 3.20),
-    ]
-    pts = cracker_hole_points(polys, keep_circles=keep_circles)
-    proto = make_cracker_pinhole_cutter(H)
-    holes = [proto.translate((x, y, 0)) for x, y in pts]
-    cut_compound = cq.Compound.makeCompound([fish, *holes])
-    textured = lid.cut(cut_compound).clean()
-    return textured, len(holes)
+def decorate(lid,plate,solids):
+    a,b,r=[solids[i].BoundingBox().center for i in (55,59,25)]
+    mx=(a.x+b.x)/2
+    my=solids[77].BoundingBox().center.y
+    dy=abs(a.y-b.y)/2
+    apertures=[(a.x,a.y,.885),(b.x,b.y,.885),(mx,my-dy,.885),(mx,my+dy,.885),(r.x,r.y,1.63)]
+    def impress(part,z,holes):
+        punches=biscuit_tools(z,holes)
+        tool=cq.Compound.makeCompound(punches)
+        result=part.cut(tool).clean()
+        assert abs(part.Volume()-result.Volume()-tool.Volume()*DEPTH/(DEPTH+.10)) < .001
+        return result,len(punches)
+    lid,n=impress(lid,H,apertures)
+    plate,m=impress(plate,PLATE_H,[])
+    return lid,plate,dict(lid_stamps=n,plate_stamps=m)
 
 
 # ============================================================
-# FULL 360-DEGREE PERIMETER SIDE-WALL MICRO-DOT TEXTURE
+# SCALLOPED BISCUIT RIM
 # ============================================================
 def rounded_rect_perimeter_segments():
     """Return ordered perimeter segments (straight or quarter-arc) of the L x W rounded-rect (CCW)."""
@@ -391,7 +336,7 @@ def apply_biscuit_scallop_edge(shape, z0, z1, flat_x_windows=()):
 # ============================================================
 # CORE ENCLOSURE BUILDER
 # ============================================================
-def build_enclosure(length=25, thickness=4, centres=((9.50, 15.50), (27.50, 15.50)), x_centered=False, with_textures=True, *, decorate=None):
+def build_enclosure(length=25, thickness=4, centres=((9.50, 15.50), (27.50, 15.50)), x_centered=False, with_textures=True):
     """Build all 4 parts + verification for a given battery size and magnet center coordinates."""
     length_gain = length - 25
     thickness_gain = thickness - 4
@@ -550,14 +495,10 @@ def build_enclosure(length=25, thickness=4, centres=((9.50, 15.50), (27.50, 15.5
 
     tray, lid, plate = tray.clean(), lid.clean(), plate.clean()
 
-    # 10. Apply recessed soda-cracker faces + subtle scalloped biscuit edges on lid & plate (smooth cream tray!)
+    # 10. Apply recessed fishbone seals + subtle scalloped biscuit edges on lid & plate (smooth cream tray!)
     stats = {}
     if with_textures:
-        if decorate is None:
-            plate, stats["plate_cracker_holes"] = apply_plate_top_texture(plate)
-            lid, stats["lid_cracker_holes"] = apply_lid_face_texture(lid, solids)
-        else:
-            lid, plate, stats = decorate(lid, plate, solids)
+        lid, plate, stats = decorate(lid, plate, solids)
 
         # Fade lid biscuit scallops flat cleanly across the USB-C opening on Y=0
         usb_flat = [(port_bounds.xmin - 0.65, port_bounds.xmax + 0.65, 1.5)]
@@ -644,27 +585,26 @@ def write_docs(folder, length, thickness, centres, x_centered, version_label, ex
 - **+X（长边 `0 → 43.4 mm`，中心 `21.7`）**：左（主板仓）→ 右（电池仓）。
 - **+Y（短边 `0 → 31.0 mm`，中心 `15.5`）**：近（USB 开口边 `Y=0`）→ 远（无孔长边 `Y=31.0`）。
 - **+Z（厚度 `0 → 10.2 mm`）**：磁吸滑动接触面（`Z=0`）→ 顶盖外表面（`Z=10.2`）。
-- **背片（`clothing_plate`）**：滑动接触面在 `Z=0`（打印时朝 PEI 板，**底面蒙皮薄至 `0.40 mm` 方便拆出磁铁回收**），苏打饼干内凹面在 `Z=3.8`（纯平无凸起不勾衣服，总厚 `3.8 mm`）。
+- **背片（`clothing_plate`）**：滑动接触面在 `Z=0`（打印时朝 PEI 板，**底面蒙皮薄至 `0.40 mm` 方便拆出磁铁回收**），饼干压纹面在 `Z=3.8`（纯平无凸起不勾衣服，总厚 `3.8 mm`）。
 
 ## 本版核心改动
 
 1. **磁铁布局**：两枚 Ø10 × 2 mm N52 磁铁位于 `({mx1:.2f}, {my1:.2f})` 与 `({mx2:.2f}, {my2:.2f})`，{align_desc}。{extra_note}
 2. **磁铁蒙皮与可回收设计（总隔距 `1.60 mm`）**：
    - **主壳底面蒙皮 `1.20 mm`**（6 层，抗摔不透印；磁铁从内部放入用薄胶带固定，撕胶带即可随时无损回收）。
-   - **衣服端背片底面蒙皮 `0.40 mm`**（仅 2 层 PLA，紧贴 PEI 打印平整耐磨；回收磁铁时用美工刀从底面轻轻划开这 2 层薄皮即可无损取出磁铁）；**顶面保留 `1.20 mm`（6 层）厚封顶**，保证顶部桥接不塌陷、实心突起鱼骨和微凸点表面完美。
+   - **衣服端背片底面蒙皮 `0.40 mm`**（仅 2 层 PLA，紧贴 PEI 打印平整耐磨；回收磁铁时用美工刀从底面轻轻划开这 2 层薄皮即可无损取出磁铁）；**顶面保留 `1.20 mm`（6 层）厚封顶**（未刻纹处）。
 3. **主板下与电池走线槽全开并加深至 `1.60 mm`**：补齐原主板底面未下沉的三角区，整体与电池侧凹槽齐平加深至 `1.60 mm`（底壁仍保留 `1.80 mm` = 9 层实心厚度），彻底消除焊点与排线顶起。
 4. **恢复 `0.20 mm` 主板垫高柱 + `0.20 mm` 顶盖垂直旷量**：主板底面抬高 `0.20 mm`（排线/焊点区总净空达 `1.80 mm`），同步抬高 USB 开口与 RST 按键对准，并放宽顶盖压柱至 `0.20 mm` 旷量、侧向留 `0.20 mm` 旷量，不再顶起结构。
-5. **夹心苏打饼干外观（双面内凹饼干皮 + 光滑夹心底壳）**：
-   - **顶盖与背片统一苏打饼干面**：均采用平底内凹 `0.40 mm` 实心耳石鱼骨 Logo + `7 × 5` 对称 `Ø1.45 mm`（深 `0.60 mm`、带柔和烤边倒角）苏打饼干圆针孔阵；最左列（`X = 5.74 mm`）与 LED / 麦克风双孔严格共线且孔径一致，背片无任何凸起、不勾衣服。
-   - **饼干微波浪压边 + 光滑夹心层**：顶盖与衣服背片外圈采用 360° 连续柔和的 `52` 波苏打饼干压边（微微起伏 `+0.24 mm`、上下 45° 顺滑倒角零悬垂、USB 口处自然收平）；中间底壳（`tray`）保持 **100% 光滑素面**，三片合体宛如夹心苏打饼干。
+5. **鱼骨夹心饼干**：顶盖、衣服片的鱼骨宽 18.8 mm，独立圆角印框，四瓣花、菱形和短齿边全部下凹 0.40 mm。顶盖为双 LED 孔、双麦孔和复位孔留白。底壳素面作为夹心。建议两片使用同色哑光可可或焦糖色，底壳用奶油白。
+   - 顶盖朝下时请检查切片预览，尤其鱼骨头尾的短桥、首层膨胀和压纹开口。磁铁上方的衣服片装饰处剩余 0.80 mm 材料。
 
 ## 3D 打印建议（PLA / 0.4 mm 喷嘴）
 
-- **层高与首层**：强烈建议统一 **`0.20 mm` 层高**（背片 `0.40 mm` 底皮 = 2 层，所有侧墙微凸点行边界、大面 `0.40 mm` 鱼骨与点阵均严格对齐 `0.20 mm` 层高）。
+- **层高与首层**：强烈建议统一 **`0.20 mm` 层高**（背片 `0.40 mm` 底皮 = 2 层，所有侧墙波纹行边界、大面 `0.40 mm` 鱼骨与花纹均严格对齐 `0.20 mm` 层高）。
 - **打印朝向**：直接沿用 STL 默认朝向，**无需支撑**：
   - `tray.stl`、`clothing_plate.stl`：磁吸接触面朝下紧贴 PEI 板（保证两片滑动面都是顺滑 PEI 质感）。
   - `lid.stl`、`rst.stl`：顶面朝下打印。
-- **外墙速度**：建议外墙降到 `50–60 mm/s`、关闭圆弧拟合（Arc Fitting），让全周微凸点边缘利落不糊。
+- **外墙速度**：建议外墙降到 `50–60 mm/s`、关闭圆弧拟合（Arc Fitting），让全周波纹边缘利落不糊。
 - **背片磁铁暂停换料（注意高度已更新！）**：`0.20 mm` 层高下，在 **`Z = 2.60 mm` 层完成后、第一层封顶前暂停**，放入两枚 Ø10 × 2 mm 磁铁并核对极性后再续打。
 
 ## 磁铁极性装配
@@ -674,16 +614,16 @@ def write_docs(folder, length, thickness, centres, x_centered, version_label, ex
 """, encoding="utf8")
 
 
-def export_variant(out_root, length, thickness, centres, x_centered, version_prefix, extra_note="", *, decorate=None, notes=write_docs):
+def export_variant(out_root, length, thickness, centres, x_centered, version_prefix, extra_note=""):
     tag = f"{length}x20x{thickness}"
     folder = out_root / tag
     folder.mkdir(parents=True, exist_ok=True)
     version = f"{version_prefix}-{tag}"
     print(f"Building {version} (centres={centres}, plate_skin={PLATE_BOTTOM_SKIN} mm)...")
-    parts, solids, cell, stats = build_enclosure(length, thickness, centres=centres, x_centered=x_centered, with_textures=True, decorate=decorate)
+    parts, solids, cell, stats = build_enclosure(length, thickness, centres=centres, x_centered=x_centered, with_textures=True)
     print("  Texture stats:", stats)
 
-    notes(folder, length, thickness, centres, x_centered, version_prefix.upper(), extra_note)
+    write_docs(folder, length, thickness, centres, x_centered, version_prefix.upper(), extra_note)
 
     assembly = cq.Assembly(name="Omi " + version.upper())
     for name, s in parts.items():
@@ -710,7 +650,9 @@ def export_variant(out_root, length, thickness, centres, x_centered, version_pre
 
 
 if __name__ == "__main__":
-    v11_x_y_centered = ((9.50, 15.50), (27.50, 15.50))
-    note = "（保留 v11 左右不居中手感，仅将远近短边严格居中至 Y=15.50 mm，解决接触面对贴错位问题。）"
-    export_variant(OUT, 25, 4, centres=v11_x_y_centered, x_centered=False, version_prefix="v13", extra_note=note)
-    export_variant(OUT, 27, 5, centres=v11_x_y_centered, x_centered=False, version_prefix="v13", extra_note=note)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("length", type=int, choices=(25, 27), nargs="?")
+    options = parser.parse_args()
+    for length, thickness in ((25, 4), (27, 5)):
+        if options.length in (None, length):
+            export_variant(OUT, length, thickness, CENTRES, False, "v13-biscuit")

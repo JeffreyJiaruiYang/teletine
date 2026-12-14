@@ -1,6 +1,6 @@
-// Orthographic STL proof. Run node render_biscuit.cjs after biscuit.py.
+// Orthographic STL proof. Run node render_biscuit.cjs after build.py.
 const fs=require('fs'), zlib=require('zlib'), path=require('path');
-const root=path.join(__dirname,'biscuit');
+const root=__dirname;
 const S=2,W=1560*S,H=1200*S,N=W*H;
 const z=new Float32Array(N).fill(-9999), rgb=new Uint32Array(N), norm=new Float32Array(N);
 const gold=0xe2a464, cocoa=0x694536, cream=0xffedc7;

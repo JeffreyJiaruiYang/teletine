@@ -17,7 +17,7 @@
 |---|---|---|
 | [app/](app/) | **离线安卓 App（Flutter）**：100% 端侧语音识别（`sherpa_onnx` + SenseVoice-Small int8 + Silero VAD + CAM++ + GTCRN + CED-Tiny）+ AICore 总结 + 日历年轮 + 推牌交互 | 在用 |
 | [firmware/omi_devkit_softoff/](firmware/omi_devkit_softoff/) | **一代饼干固件（Zephyr / NCS）**：基于 Omi DevKit 固件，加入软件开关机（按 RST 开关）、100 Hz 6 轴 IMU 推牌检测、按住说话与单色低功耗呼吸灯（见 [docs/指示灯设计规范.md](docs/指示灯设计规范.md)）。`build.bat` 编译，`flash.ps1` 刷机 | 在用 |
-| [hardware/enclosure/magnetic_clip_v13/](hardware/enclosure/magnetic_clip_v13/) | **一代饼干 3D 打印外壳（v13）**：CadQuery 参数化脚本 `build.py` + 磁吸推牌结构 + 装配说明（历史版本归档于 `hardware/enclosure/legacy/`） | 在用 |
+| [hardware/enclosure/magnetic_clip_v13/](hardware/enclosure/magnetic_clip_v13/) | **一代饼干 3D 打印外壳（v13）**：[鱼骨夹心饼干预览](hardware/enclosure/magnetic_clip_v13/preview.png) · [CadQuery 构建脚本](hardware/enclosure/magnetic_clip_v13/build.py) · 两种电池尺寸的装配说明 | 在用 |
 | [client/](client/) | **电脑端伴侣工具（Python，可选）**：蓝牙收音 + 本地网页 `http://localhost:8765`（支持 SenseVoice / Qwen3-ASR / Whisper + 本地 LLM） | 可选 |
 | [docs/](docs/) | 开发记录、指示灯设计规范、实机底噪与合包实验报告、产品笔记 | 持续更新 |
 

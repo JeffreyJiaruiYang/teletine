@@ -5,7 +5,6 @@
 #include "button.h"
 #include "codec.h"
 #include "config.h"
-#include "diag_pcm.h"
 #include "led.h"
 #include "lib/battery/battery.h"
 #include "mic.h"
@@ -391,11 +390,6 @@ int main(void)
     if (err) {
         LOG_WRN("Watchdog init failed (err %d), continuing without watchdog", err);
     }
-
-#ifdef CONFIG_OMI_DIAG_PCM
-    diag_pcm_run();
-    return 0;
-#endif
 
     // Enable battery
 #ifdef CONFIG_OMI_ENABLE_BATTERY
