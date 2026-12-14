@@ -1,0 +1,56 @@
+Copyright (c) 2026 Coilfish / Teletine Author
+
+================================================================================
+1. SOURCE CODE, FIRMWARE & SCRIPTS — Apache License, Version 2.0
+================================================================================
+
+Unless otherwise noted below or in THIRD_PARTY_NOTICES.md, all original source
+code, firmware modifications, build scripts, and documentation in this
+repository are licensed under the Apache License, Version 2.0 (the "License");
+you may not use these files except in compliance with the License.
+
+You may obtain a copy of the License at:
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software distributed
+under the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR
+CONDITIONS OF ANY KIND, either express or implied. See the License for the
+specific language governing permissions and limitations under the License.
+
+================================================================================
+2. 3D ENCLOSURE CAD SCRIPTS (hardware/enclosure/) — Apache-2.0 / CC BY 4.0
+================================================================================
+
+Original parametric CAD scripts (`build.py`) and enclosure designs created by
+the author under `hardware/enclosure/` may be used under either the Apache
+License, Version 2.0 or Creative Commons Attribution 4.0 International
+(CC BY 4.0). Third-party reference models (listed in
+`hardware/enclosure/reference/README.md`) are NOT included in this repository.
+
+================================================================================
+3. ORIGINAL ARTWORK, MASCOTS & BRAND ASSETS — All Rights Reserved
+================================================================================
+
+The following original creative works are NOT covered by the open-source
+licenses above and remain All Rights Reserved by the author:
+
+  - Hand-drawn cat mascot & animations (`app/assets/images/mascot_cat.png`,
+    `app/assets/images/cat/*`)
+  - Original companion character artwork (`app/assets/companions/*`, `design/*`)
+  - The "Teletine" (麦克脆片 / 饼干), "Coilfish", and "Teletoast" brand names,
+    logos, and visual identity assets
+
+You may keep these assets intact when building and running this project for
+personal, non-commercial use. You may NOT extract, redistribute, sell, or use
+these characters, artwork, or brand names in commercial products, merchandise,
+or competing applications without explicit prior written permission from the
+author.
+
+================================================================================
+4. THIRD-PARTY COMPONENTS
+================================================================================
+
+This project incorporates and depends on open-source software, fonts, icons,
+and AI models from third parties, each governed by its respective license.
+See THIRD_PARTY_NOTICES.md for the full list of attributions and notices.

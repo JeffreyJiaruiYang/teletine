@@ -68,3 +68,23 @@ desktop.ini
 *.swp
 *.swo
 *~
+
+# ---- 6. Flutter / Android Build Outputs ----
+app/build/
+app/.dart_tool/
+app/.flutter-plugins-dependencies
+app/android/local.properties
+app/android/.gradle/
+app/android/.kotlin/
+app/android/build/
+phone/
+*.apk
+*.aab
+*.iml
+
+# ---- 7. Separate R&D Lines & Local Design Drafts (NOT part of Gen-1 Biscuit OSS) ----
+# Gen-2 motorized Wafer (威化) R&D lives standalone in wafer/
+wafer/
+haptic_lab_latest.json
+# Archived design drafts, gifs, zips, and work-in-progress exports
+design/drafts/
