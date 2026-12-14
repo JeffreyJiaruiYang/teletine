@@ -5,7 +5,7 @@ const S=2,W=1560*S,H=1200*S,N=W*H;
 const z=new Float32Array(N).fill(-9999), rgb=new Uint32Array(N), norm=new Float32Array(N);
 const gold=0xe2a464, cocoa=0x694536, cream=0xffedc7;
 function draw(name,cx,cy,scale,az,tilt,color,stack=false) {
-  const buf=fs.readFileSync(path.join(root,'25x20x4',name+'.stl'));
+  const buf=fs.readFileSync(path.join(root,name+'.stl'));
   const flip=name=='lid'||name=='rst';
   const a=az*Math.PI/180,b=tilt*Math.PI/180;
   const ca=Math.cos(a), sa=Math.sin(a), cb=Math.cos(b),sb=Math.sin(b);
@@ -16,7 +16,7 @@ function draw(name,cx,cy,scale,az,tilt,color,stack=false) {
     if(name=='clothing_plate'&&stack){h=-h;y=-y+(normal?0:31);}
     if(!normal){
       x-=21.7;y-=15.5;
-      h+=({lid:10.4,rst:10.75,tray:.2,clothing_plate:stack ? .2 : 0})[name];
+      h+=({lid:9.2,rst:9.2,tray:.2,clothing_plate:stack ? .2 : 0})[name];
       h-=stack?3.3:name=='clothing_plate'?2:8;
     }
     let X=x*ca+y*sa,Y=y*ca-x*sa;
@@ -43,9 +43,8 @@ function draw(name,cx,cy,scale,az,tilt,color,stack=false) {
   }
 }
 draw('lid',396,303,15.25,0,0,gold);
-draw('rst',396,303,15.25,0,0,gold);
 draw('clothing_plate',1164,303,15.25,0,0,cocoa);
-for(let i=0;i<2;i++) for(let part of ['lid','tray','rst','clothing_plate']){
+for(let i=0;i<2;i++) for(let part of ['lid','tray','clothing_plate']){
   draw(part,i?1150:410,866,13.5,i?-24:24,46,part=='tray'?cream:i?cocoa:gold,true);
 }
 const dirs=Array.from({length:12},(_,i)=>{

@@ -214,7 +214,7 @@ def decorate(lid,plate,solids,lid_h):
     mx=(a.x+b.x)/2
     my=solids[77].BoundingBox().center.y
     dy=abs(a.y-b.y)/2
-    apertures=[(a.x,a.y,.885),(b.x,b.y,.885),(mx,my-dy,.885),(mx,my+dy,.885),(r.x,r.y,1.63)]
+    apertures=[(a.x,a.y,.885),(b.x,b.y,.885),(mx,my-dy,.885),(mx,my+dy,.885),(r.x,r.y,1.66)]
     def impress(part,z,holes):
         punches=biscuit_tools(z,holes)
         tool=cq.Compound.makeCompound(punches)
@@ -483,25 +483,60 @@ def build_enclosure(length=27, thickness=5, centres=CENTRES, x_centered=True, wi
         lid = lid.cut(disk(mic_cx, my, 1.45, mic.zmax + 0.08, lid_h + 0.1))
         lid = soften_bore(lid, mic_cx, my, 0.725, 0.16, lid_h)
 
-    # 8. RST button & guide bore (dynamically aligned to switch Z and lid_h!)
+    # 8. Flush RST button & print-in-place breakaway bore (0.25 mm radial + 0.40 mm vertical anti-fuse clearance!)
     sw_b = switch.BoundingBox()
     rx, ry = sw_b.center.x, sw_b.center.y
-    def flange(d, z0, z1):
-        return disk(rx, ry, d, z0, z1).intersect(box(16.22, L, 0, W, z0 - 0.1, z1 + 0.1))
+    RST_BORE_D = 3.00          # Ø3.00 bore vs Ø2.50 cap -> 0.25 mm radial print-in-place clearance
+    RST_CAP_D = 2.50
+    RST_POCKET_D = 4.42        # Ø4.42 pocket vs Ø3.92 flange -> 0.25 mm radial clearance
+    RST_FLANGE_D = 3.92
+    RST_CAP_CHAMFER = 0.16     # 45° flush top chamfer (Layer-1 gap = 0.57 mm, immune to elephant's foot!)
+    RST_TAB_W = 0.48           # 1 extrusion line wide (always sliced cleanly on 0.4 mm nozzle)
+    RST_TAB_H = 0.20           # exact 1 layer high (0.20 mm) -> snaps cleanly on first fingernail press!
 
-    flange_top = lid_h - 1.80
-    flange_bot = lid_h - 2.45
-    lid = lid.cut(disk(rx, ry, 2.94, usb_z0 - 0.1, lid_h + 0.1), flange(4.22, usb_z0 - 0.1, flange_top))
+    flange_top = lid_h - 1.80          # z_print = 1.80 mm (exact Layer 9)
+    flange_cone_top = flange_top - 0.15  # z_print = 1.95 mm -> 0.40 mm (2 layers!) vertical gap at bore edge r=1.50
+    flange_cone_bot = flange_cone_top - (RST_FLANGE_D - RST_CAP_D) / 2.0  # exact 45° self-supporting bevel
+    flange_bot = flange_cone_bot - 0.40
+
+    lid_pocket = disk(rx, ry, RST_POCKET_D, usb_z0 - 0.1, flange_top).intersect(
+        box(16.00, L, 0, W, usb_z0 - 0.2, flange_top + 0.1)
+    )
+    lid = lid.cut(disk(rx, ry, RST_BORE_D, usb_z0 - 0.1, lid_h + 0.1), lid_pocket)
     lid = lid.cut(disk(rx, ry, 1.65, usb_z0 - 0.1, flange_top - 0.40))
-    lid = soften_bore(lid, rx, ry, 1.47, 0.16, lid_h)
+    lid = soften_bore(lid, rx, ry, RST_BORE_D / 2.0, 0.16, lid_h)
 
+    # Revolve flush RST button (flat at Z = lid_h on PEI bed, 45° self-supporting internal flange, zero overhang!)
     tip_z = sw_b.zmax + 0.09
-    tip = cq.Workplane(obj=disk(rx, ry, 1.80, tip_z, flange_bot + 0.07)).edges("<Z").chamfer(0.10).val()
-    # Keep visible button cap 100% round above USB; add hidden D-flat (X >= 16.15) below usb_clear_z so elevated USB clears at full 0.35 mm press
     usb_clear_z = port_bounds.zmax + 0.42
-    guide_raw = cq.Workplane(obj=disk(rx, ry, 2.62, flange_top - 0.20, lid_h + 0.35)).edges(">Z").fillet(0.32).val()
-    guide = guide_raw.cut(box(0, 16.15, 0, W, 0, usb_clear_z))
-    key = flange(3.92, flange_bot, flange_top - 0.10).fuse(tip, guide).clean()
+    r_tip = 0.90
+    r_cap = RST_CAP_D / 2.0
+    r_flg = RST_FLANGE_D / 2.0
+    key_raw = (
+        cq.Workplane("XZ", origin=(rx, ry, 0))
+        .moveTo(0, tip_z)
+        .lineTo(r_tip - 0.10, tip_z)
+        .lineTo(r_tip, tip_z + 0.10)
+        .lineTo(r_tip, flange_bot)
+        .lineTo(r_flg, flange_bot)
+        .lineTo(r_flg, flange_cone_bot)
+        .lineTo(r_cap, flange_cone_top)
+        .lineTo(r_cap, lid_h - RST_CAP_CHAMFER)
+        .lineTo(r_cap - RST_CAP_CHAMFER, lid_h)
+        .lineTo(0, lid_h)
+        .close()
+        .revolve(360, (0, 0, 0), (0, 1, 0))
+        .val()
+    )
+    # Hidden D-flat (X >= 16.26) below usb_clear_z clears elevated USB & lid pocket cleanly while keeping cap 100% round
+    key = key_raw.cut(box(0, 16.26, 0, W, 0, usb_clear_z)).clean()
+
+    # Two tiny Layer-1 (0.20 mm) radial breakaway filaments along ±Y anchoring built-in RST inside lid.stl
+    rst_tabs = (
+        box(rx - RST_TAB_W / 2.0, rx + RST_TAB_W / 2.0, ry + 0.85, ry + 1.85, lid_h - RST_TAB_H, lid_h)
+        .fuse(box(rx - RST_TAB_W / 2.0, rx + RST_TAB_W / 2.0, ry - 1.85, ry - 0.85, lid_h - RST_TAB_H, lid_h))
+        .clean()
+    )
 
     # Underside pry recess at right end
     pry_box = box(L - 0.62, L + 0.1, 12.0, 17.0, seam - 0.42, seam + 0.02)
@@ -533,31 +568,39 @@ def build_enclosure(length=27, thickness=5, centres=CENTRES, x_centered=True, wi
         # Tray stays 100% smooth like sandwich biscuit cream filling!
         stats["tray_edge"] = "smooth_cream"
 
-    parts = dict(tray=tray, lid=lid, rst=key, clothing_plate=plate)
+    # Keep lid_shell (without built-in RST) for strict anti-fuse clearance & travel checks,
+    # then fuse built-in flush RST + 2 Layer-1 breakaway filaments into lid.stl!
+    lid_shell = lid
+    lid_integrated = lid_shell.fuse(key, rst_tabs).clean()
+    parts = dict(tray=tray, lid=lid_integrated, rst=key, clothing_plate=plate)
 
     # ============================================================
     # AUTOMATED GEOMETRIC VERIFICATION
     # ============================================================
     for name, s in parts.items():
         assert s.isValid() and len(s.Solids()) == 1, f"{name} invalid or multi-solid ({len(s.Solids())})"
-    clear(lid, tray, "lid vs tray joint")
-    for name, s in (("tray", tray), ("lid", lid), ("rst", key)):
+    clear(lid_integrated, tray, "lid vs tray joint")
+    for name, s in (("tray", tray), ("lid", lid_integrated), ("rst", key)):
         clear(s, cell, name + " vs battery")
         for i, comp in enumerate(solids):
             clear(s, comp, f"{name} vs XIAO solid {i}")
     # Verify 0.20 mm vertical PCB play under lid!
-    clear(lid, pcb.translate((0, 0, LID_PCB_PLAY - 0.01)), "PCB vertical play under lid")
-    # Verify RST button travel
+    clear(lid_integrated, pcb.translate((0, 0, LID_PCB_PLAY - 0.01)), "PCB vertical play under lid")
+    # Verify RST print-in-place anti-fuse clearance (>= 0.20 mm radial & >= 0.28 mm vertical before tabs!)
+    for dx, dy in ((0.20, 0), (-0.20, 0), (0, 0.20), (0, -0.20)):
+        clear(key.translate((dx, dy, 0)), lid_shell, f"RST print-in-place XY gap ({dx},{dy})")
+    clear(key.translate((0, 0, 0.28)), lid_shell, "RST print-in-place Z anti-fuse gap")
+    # Verify RST button travel (after snapping the 2 Layer-1 filaments, or using standalone rst.stl)
     for travel in (0.0, 0.09, 0.20, 0.35):
         pressed = key.translate((0, 0, -travel))
-        clear(pressed, lid, f"RST travel {travel}")
+        clear(pressed, lid_shell, f"RST travel {travel}")
         clear(pressed, usb, "RST vs USB")
         for idx in (26, 27, 28, 29):
             clear(pressed, solids[idx], f"RST vs switch terminal {idx}")
     # Verify vertical installation paths
     for dz in (0.25, 0.80, 1.60, 2.50, 4.00):
         for idx in (18, 24, 25, 60):
-            clear(lid.translate((0, 0, dz)), solids[idx], f"lid install dz={dz}")
+            clear(lid_integrated.translate((0, 0, dz)), solids[idx], f"lid install dz={dz}")
             clear(tray, solids[idx].translate((0, 0, dz)), f"board install dz={dz}")
     # Verify rectangular USB entry
     plug = box(port_bounds.xmin - 0.19, port_bounds.xmax + 0.19, -1.0, port_bounds.ymin, usb_z0 + 0.01, port_bounds.zmax + 0.19)
@@ -614,7 +657,8 @@ def write_docs(folder, length, thickness, centres, x_centered, version_label, ex
    - **主壳底面蒙皮减薄至 `0.60 mm`**（3 层 `0.20 mm` PLA，不透印且吸力大幅增强；磁铁从内部放入用薄胶带固定，撕胶带即可随时无损回收）。
    - **衣服端背片底面蒙皮 `0.40 mm`**（仅 2 层 PLA，紧贴 PEI 打印平整耐磨；回收磁铁时用美工刀从底面轻轻划开即可无损取出）；**顶面保留 `1.00 mm`（5 层）封顶**（压纹处仍留 `0.60 mm` = 3 层）。
 4. **架空主板（`0.60 mm` 凸点垫高）+ 磁铁周 `2.00 mm` 深排线仓**：4 颗主板垫高凸点升至 **`0.60 mm`**（磁铁原地不动、顶壳内部同步多挖让位），主板在磁铁上方即有 `0.60 mm` 架空隙，排线区总净空达 **`2.60 mm`**，彻底消除红黑排线与黑胶带顶起（槽底仍留 `0.80 mm` = 4 层实心 PLA）。
-5. **对称鱼骨夹心饼干**：顶盖与衣服背片严格等厚（`3.60 mm`），均采用 52 波连续柔和饼干压边与内凹 0.40 mm 耳石鱼骨印框花纹；中间底壳保持 100% 光滑素面夹心层。推荐**白色打顶盖+衣服背片、橙色打中间底壳+按键**（切达芝士夹心苏打饼干配色）。
+5. **齐平一体打印防丢 RST 按键（内置 + 独立双方案）**：`lid.stl` 已内置齐平 `rst` 按键（顶面与饼干外表面齐平、防误触），仅靠首层（`0.20 mm` 一层高）两根 `0.48 mm` 细丝与顶壳相连，内部预留 `0.25 mm` 径向与 `0.40 mm` 竖向防粘连间隙 + `45°` 无悬空法兰——**默认直接打 `lid.stl` 即可**，装机后指甲轻按「咔哒」断丝即变为防丢活动键；**如需撞色（如白饼干配橙按键）**，直接用水口钳剪断/按出内置按键，换上独立打印的 `rst.stl` 即可。
+6. **对称鱼骨夹心饼干**：顶盖与衣服背片严格等厚（`3.60 mm`），均采用 52 波连续柔和饼干压边与内凹 0.40 mm 耳石鱼骨印框花纹；中间底壳保持 100% 光滑素面夹心层。推荐**白色打顶盖+衣服背片、橙色打中间底壳**（若想要撞色按键，再单独橙色打印 `rst.stl` 替换即可）。
 
 ## 3D 打印建议（PLA / 0.4 mm 喷嘴）
 
@@ -644,7 +688,12 @@ def export_variant(out_root, length=27, thickness=5, centres=CENTRES, x_centered
 
     assembly = cq.Assembly(name="Teletine " + version.upper())
     for name, s in parts.items():
-        assembly.add(s.translate((0, W + 6.0, 0)) if name == "clothing_plate" else s, name=name)
+        if name == "clothing_plate":
+            assembly.add(s.translate((0, W + 6.0, 0)), name=name)
+        elif name == "rst":
+            assembly.add(s.translate((-10.0, 0, 0)), name="rst_spare_two_tone")
+        else:
+            assembly.add(s, name=name)
         export_s = s.rotate((0, 0, 0), (1, 0, 0), 180) if name in ("lid", "rst") else s
         p = folder / (name + ".stl")
         export_s.translate((0, 0, -export_s.BoundingBox().zmin)).exportStl(
