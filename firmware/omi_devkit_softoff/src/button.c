@@ -188,11 +188,9 @@ void check_button_level(struct k_work *work_item)
     if (btn_state == BUTTON_PRESSED && !btn_is_pressed) {
         btn_is_pressed = true;
         btn_press_start_time = current_time;
-        notify_press();       /* 我们加的：按下也通知，电脑端用来做「按住说话」 */
-        set_led_green(true);  /* 按住说话时亮绿灯：告诉你正在收音 */
+        notify_press();       /* 我们加的：按下也通知，手机/电脑端用来做「按住说话」（无灯，靠手机提示/后续马达） */
     } else if (btn_state == BUTTON_RELEASED && btn_is_pressed) {
         btn_is_pressed = false;
-        set_led_green(false);
         btn_release_time = current_time;
 
         // Check for double tap

@@ -20,4 +20,15 @@ void set_led_red(bool on);
 void set_led_green(bool on);
 void set_led_blue(bool on);
 
+/* 32 kHz hardware PWM (NRF_PWM0) for smooth breathing animations.
+ * r/g/b in 0..255; calling led_pwm_stop() disables PWM (0 uA) and returns pins to GPIO. */
+void led_pwm_set(uint8_t r, uint8_t g, uint8_t b);
+void led_pwm_stop(void);
+
+/* Sleek single ice-blue breathing swell (~0.9 s) played once on power-on. */
+void led_boot_animation(void);
+
+/* 关机：纯红渐暗一次（~0.8 s），和 bootloader 的红闪区分开 */
+void led_shutdown_animation(void);
+
 #endif

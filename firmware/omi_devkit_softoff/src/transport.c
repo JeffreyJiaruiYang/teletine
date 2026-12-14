@@ -88,6 +88,20 @@ static struct bt_uuid_128 audio_characteristic_format_uuid =
 static struct bt_uuid_128 audio_characteristic_speaker_uuid =
     BT_UUID_INIT_128(BT_UUID_128_ENCODE(0x19B10003, 0xE8F2, 0x537E, 0x4F6C, 0xD104768A1214));
 
+// Opt in per connection. A legacy receiver still sees ordinary Omi frames.
+static atomic_t audio_batch_enabled;
+
+static ssize_t audio_batch_write(struct bt_conn *conn, const struct bt_gatt_attr *attr,
+                                 const void *buf, uint16_t len, uint16_t offset, uint8_t flags)
+{
+    const uint8_t *cmd = buf;
+    if (offset || len != 3 || cmd[0] != 'T' || cmd[1] != 'B' || cmd[2] > 1) {
+        return BT_GATT_ERR(BT_ATT_ERR_VALUE_NOT_ALLOWED);
+    }
+    atomic_set(&audio_batch_enabled, cmd[2]);
+    return len;
+}
+
 static struct bt_gatt_attr audio_service_attr[] = {
     BT_GATT_PRIMARY_SERVICE(&audio_service_uuid),
     BT_GATT_CHARACTERISTIC(&audio_characteristic_data_uuid.uuid,
@@ -98,10 +112,10 @@ static struct bt_gatt_attr audio_service_attr[] = {
                            NULL),
     BT_GATT_CCC(audio_ccc_config_changed_handler, BT_GATT_PERM_READ | BT_GATT_PERM_WRITE),
     BT_GATT_CHARACTERISTIC(&audio_characteristic_format_uuid.uuid,
-                           BT_GATT_CHRC_READ,
-                           BT_GATT_PERM_READ,
+                           BT_GATT_CHRC_READ | BT_GATT_CHRC_WRITE,
+                           BT_GATT_PERM_READ | BT_GATT_PERM_WRITE,
                            audio_codec_read_characteristic,
-                           NULL,
+                           audio_batch_write,
                            NULL),
 #ifdef CONFIG_OMI_ENABLE_SPEAKER
     BT_GATT_CHARACTERISTIC(&audio_characteristic_speaker_uuid.uuid,
@@ -507,6 +521,7 @@ static void _transport_connected(struct bt_conn *conn, uint8_t err)
 
 static void _transport_disconnected(struct bt_conn *conn, uint8_t err)
 {
+    atomic_clear(&audio_batch_enabled);
     is_connected = false;
     storage_is_on = false;
     accel_subscribed = false;
@@ -580,7 +595,7 @@ static uint8_t tx_gatt_index = 0;
 
 static bool write_to_tx_queue(uint8_t *data, size_t size)
 {
-    if (size > CODEC_OUTPUT_MAX_BYTES) {
+    if (!size || size > CODEC_OUTPUT_MAX_BYTES || ring_buf_space_get(&ring_buf) < sizeof(tx_buffer_2)) {
         return false;
     }
 
@@ -642,8 +657,68 @@ static struct k_thread pusher_thread;
 static uint16_t packet_next_index = 0;
 static uint8_t pusher_temp_data[CODEC_OUTPUT_MAX_BYTES + NET_BUFFER_HEADER_SIZE];
 
+// Peek fixed-size queue records. Commit only after the notification is accepted.
+// Wire: seq16 LE, 0xff, count, [length8, Opus bytes] x count.
+static uint8_t pack_audio_batch(uint16_t limit, uint16_t *bytes)
+{
+    const uint16_t stride = sizeof(tx_buffer);
+    uint16_t used = 4;
+    uint8_t count = 0;
+    if (tx_frame_pending || !atomic_get(&audio_batch_enabled) ||
+        ring_buf_size_get(&ring_buf) < 2 * stride) {
+        return 0;
+    }
+    while (count < 5) {
+        uint8_t *record;
+        // Queue capacity and committed reads/writes are multiples of stride.
+        if (ring_buf_get_claim(&ring_buf, &record, stride) != stride) {
+            break;
+        }
+        uint16_t len = record[0] | (record[1] << 8);
+        if (!len || len > UINT8_MAX || used + 1 + len > limit) {
+            break;
+        }
+        pusher_temp_data[used++] = len;
+        memcpy(&pusher_temp_data[used], record + RING_BUFFER_HEADER_SIZE, len);
+        used += len;
+        count++;
+    }
+    ring_buf_get_finish(&ring_buf, 0);
+    if (count < 2) {
+        return 0;
+    }
+    pusher_temp_data[0] = packet_next_index & 0xff;
+    pusher_temp_data[1] = packet_next_index >> 8;
+    pusher_temp_data[2] = 0xff;
+    pusher_temp_data[3] = count;
+    *bytes = used;
+    return count;
+}
+
 static bool push_to_gatt(struct bt_conn *conn)
 {
+    // ATT notification header = 3 bytes, L2CAP header = 4 bytes.
+    uint16_t att = bt_gatt_get_mtu(conn);
+    uint16_t dle = current_mtu;
+    if (att <= 6 || dle <= 10) {
+        return false;
+    }
+    uint16_t limit = MIN(att - 3, dle - 7);
+    limit = MIN(limit, sizeof(pusher_temp_data));
+    uint16_t bytes = 0;
+    uint8_t count = pack_audio_batch(limit, &bytes);
+    if (count) {
+        for (int tries = 0; tries < 3; tries++) {
+            if (bt_gatt_notify(conn, &audio_service.attrs[1], pusher_temp_data, bytes) == 0) {
+                packet_next_index++;
+                ring_buf_get(&ring_buf, NULL, count * sizeof(tx_buffer));
+                return true;
+            }
+            k_sleep(K_MSEC(1));
+        }
+        // Queue is untouched. Fall back to ordinary notifications on this link.
+        atomic_clear(&audio_batch_enabled);
+    }
     if (!load_tx_frame()) {
         return false;
     }
@@ -653,7 +728,7 @@ static bool push_to_gatt(struct bt_conn *conn)
 
     while (tx_gatt_offset < tx_buffer_size) {
         uint32_t id = packet_next_index++;
-        uint32_t packet_size = MIN(current_mtu - NET_BUFFER_HEADER_SIZE, tx_buffer_size - tx_gatt_offset);
+        uint32_t packet_size = MIN(limit - NET_BUFFER_HEADER_SIZE, tx_buffer_size - tx_gatt_offset);
         pusher_temp_data[0] = id & 0xFF;
         pusher_temp_data[1] = (id >> 8) & 0xFF;
         pusher_temp_data[2] = tx_gatt_index;

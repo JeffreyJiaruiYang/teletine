@@ -55,4 +55,10 @@ config OMI_ENABLE_HAPTIC
         "Enable the haptic support."
     default n
 
+config OMI_DIAG_PCM
+    bool "Enable offline raw PDM PCM diagnostic mode (F1-F6)"
+    help
+        "Captures raw pre-Opus PDM PCM into RAM with BLE/Opus isolated, then dumps over BLE."
+    default n
+
 endmenu

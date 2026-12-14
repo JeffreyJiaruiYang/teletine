@@ -125,7 +125,9 @@ int battery_charge_start()
         return -ECANCELED;
     }
     ret |= battery_enable_read();
-    ret |= gpio_pin_set(gpio_battery_dev, GPIO_BATTERY_CHARGING_ENABLE, 1);
+    /* NOTE: On XIAO nRF52840 Sense, P0.17 is the BQ25101 open-drain /CHG status pin
+     * (LOW = charging, High-Z = full/not charging), NOT a charge-enable output!
+     * Keep it as input so the onboard charge LED can turn off when full and we can read /CHG. */
     return ret;
 }
 
@@ -134,8 +136,39 @@ int battery_charge_stop()
     if (!is_initialized) {
         return -ECANCELED;
     }
+    return 0;
+}
 
-    return gpio_pin_set(gpio_battery_dev, GPIO_BATTERY_CHARGING_ENABLE, 0);
+bool battery_vbus_present(void)
+{
+    return (NRF_POWER->USBREGSTATUS & POWER_USBREGSTATUS_VBUSDETECT_Msk) != 0;
+}
+
+bool battery_is_charging(void)
+{
+    if (!is_initialized || !battery_vbus_present()) {
+        return false;
+    }
+    gpio_pin_configure(gpio_battery_dev, GPIO_BATTERY_CHARGING_ENABLE, GPIO_INPUT | GPIO_PULL_UP);
+    k_busy_wait(20);
+    int raw = gpio_pin_get_raw(gpio_battery_dev, GPIO_BATTERY_CHARGING_ENABLE);
+    gpio_pin_configure(gpio_battery_dev, GPIO_BATTERY_CHARGING_ENABLE, GPIO_INPUT);
+    return raw == 0;
+}
+
+void battery_set_power_led(bool on)
+{
+    if (!is_initialized) {
+        return;
+    }
+    if (on) {
+        /* BQ25101 /CHG is open-drain; driving P0.17 LOW safely lights the small green LED near USB-C */
+        gpio_pin_configure(gpio_battery_dev, GPIO_BATTERY_CHARGING_ENABLE, GPIO_OUTPUT | GPIO_ACTIVE_LOW);
+        gpio_pin_set(gpio_battery_dev, GPIO_BATTERY_CHARGING_ENABLE, 1);
+    } else {
+        /* Release P0.17 to high-Z input so BQ25101 /CHG controls the LED cleanly while charging */
+        gpio_pin_configure(gpio_battery_dev, GPIO_BATTERY_CHARGING_ENABLE, GPIO_INPUT);
+    }
 }
 
 int battery_get_millivolt(uint16_t *battery_millivolt)
@@ -229,7 +262,7 @@ int battery_init()
         return -EIO;
     }
 
-    ret |= gpio_pin_configure(gpio_battery_dev, GPIO_BATTERY_CHARGING_ENABLE, GPIO_OUTPUT | GPIO_ACTIVE_LOW);
+    ret |= gpio_pin_configure(gpio_battery_dev, GPIO_BATTERY_CHARGING_ENABLE, GPIO_INPUT);
     ret |= gpio_pin_configure(gpio_battery_dev, GPIO_BATTERY_READ_ENABLE, GPIO_OUTPUT | GPIO_ACTIVE_LOW);
     ret |= gpio_pin_configure(gpio_battery_dev, GPIO_BATTERY_CHARGE_SPEED, GPIO_OUTPUT | GPIO_ACTIVE_LOW);
 

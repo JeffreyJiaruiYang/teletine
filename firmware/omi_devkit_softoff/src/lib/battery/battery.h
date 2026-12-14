@@ -14,10 +14,15 @@
  * limitations under the License.
  */
 
+#include <stdbool.h>
 #include <stdint.h>
 
 #ifndef __BATTERY_H__
 #define __BATTERY_H__
+
+bool battery_vbus_present(void);
+bool battery_is_charging(void);
+void battery_set_power_led(bool on);
 
 /**
  * @brief Set battery charging to fast charge (100mA).

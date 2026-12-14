@@ -5,7 +5,9 @@
 #include "button.h"
 #include "codec.h"
 #include "config.h"
+#include "diag_pcm.h"
 #include "led.h"
+#include "lib/battery/battery.h"
 #include "mic.h"
 #include "sdcard.h"
 #include "speaker.h"
@@ -50,16 +52,6 @@ static void softoff_append(void)
     flash_write(fl, SOFTOFF_PAGE_ADDR + n * 4, &zero, 4);
 }
 
-static void softoff_blink(void (*led)(bool), int times, int on_ms, int off_ms)
-{
-    for (int i = 0; i < times; i++) {
-        led(true);
-        k_msleep(on_ms);
-        led(false);
-        k_msleep(off_ms);
-    }
-}
-
 /* 关掉所有引脚的 SENSE（电平唤醒）并清掉锁存，否则 System OFF 会被立刻叫醒 */
 static void softoff_disable_wake_pins(void)
 {
@@ -86,7 +78,7 @@ static void softoff_check(void)
 
     if (by_rst && was_on) {
         softoff_append();                  /* 记下"已关机" */
-        softoff_blink(set_led_red, 2, 150, 150);   /* 关机回执：红灯快闪两下 */
+        led_shutdown_animation();          /* 关机回执：纯红渐暗一次（bootloader 自己会先闪红，别再闪两下以免像按了两次） */
         set_led_red(false);
         set_led_green(false);
         set_led_blue(false);               /* System OFF 时引脚保持现状，先把灯写灭 */
@@ -103,7 +95,7 @@ static void softoff_check(void)
     if (!was_on) {
         softoff_append();                  /* 记下"已开机" */
     }
-    softoff_blink(set_led_blue, 1, 150, 300);   /* 开机回执：蓝灯快闪一下，再走官方开机灯 */
+    /* 开机动画统一由紧随其后的 led_boot_animation() 播放（冰蓝单次柔和呼吸） */
 }
 #define BOOT_BLINK_DURATION_MS 600
 #define BOOT_PAUSE_DURATION_MS 200
@@ -158,40 +150,159 @@ static void print_reset_reason(void)
 
 bool is_connected = false;
 bool is_charging = false;
+bool led_offline_buffering = false; /* 预留：后续 2 MB 闪存离线存录音时置 true -> 黄灯双闪 */
+bool led_runtime_error = false;     /* 预留：后续闪存写满/运行异常时置 true -> 红灯三连快闪 */
 extern bool is_off;
 extern bool usb_charge;
-static void boot_led_sequence(void)
+
+static uint8_t cached_batt_pct = 100;
+
+static void refresh_battery_pct(void)
 {
-    // Red blink
-    set_led_red(true);
-    k_msleep(BOOT_BLINK_DURATION_MS);
-    set_led_red(false);
-    k_msleep(BOOT_PAUSE_DURATION_MS);
-    // Green blink
-    set_led_green(true);
-    k_msleep(BOOT_BLINK_DURATION_MS);
-    set_led_green(false);
-    k_msleep(BOOT_PAUSE_DURATION_MS);
-    // Blue blink
-    set_led_blue(true);
-    k_msleep(BOOT_BLINK_DURATION_MS);
-    set_led_blue(false);
-    k_msleep(BOOT_PAUSE_DURATION_MS);
-    // All LEDs on
-    set_led_red(true);
-    set_led_green(true);
-    set_led_blue(true);
-    k_msleep(BOOT_BLINK_DURATION_MS);
-    // All LEDs off
+#ifdef CONFIG_OMI_ENABLE_BATTERY
+    uint16_t mv = 0;
+    uint8_t pct = 100;
+    if (battery_get_millivolt(&mv) == 0 && battery_get_percentage(&pct, mv) == 0) {
+        cached_batt_pct = pct;
+    }
+#endif
+}
+
+static void led_pulse_rgb(bool r, bool g, bool b, int on_ms)
+{
+    set_led_red(r);
+    set_led_green(g);
+    set_led_blue(b);
+    k_msleep(on_ms);
     set_led_red(false);
     set_led_green(false);
     set_led_blue(false);
 }
 
-/* 我们改的：运行时 RGB 灯完全不亮（省电，也不扰人）。开机看开机灯，按住说话时亮绿灯，
- * 关机时红灯快闪两下。官方的 set_led_state()（常亮红 / 蓝）保留不用。 */
-static void led_heartbeat(void)
+static void led_error_triple_flash(void)
 {
+    for (int i = 0; i < 3; i++) {
+        led_pulse_rgb(true, false, false, 80);
+        if (i < 2) {
+            k_msleep(80);
+        }
+    }
+}
+
+/* 致命初始化故障（如麦克风 / 蓝牙 / 编码器启动失败）：持续红灯三连快闪，明确告知用户异常 */
+static void led_fatal_error_loop(void)
+{
+    led_pwm_stop();
+    while (1) {
+        watchdog_feed();
+        led_error_triple_flash();
+        k_msleep(1200);
+    }
+}
+
+/* 最终双灯状态机（小绿灯全程归还给 BQ25101 硬件直控；本函数只控制大 RGB，且只用纯红/纯绿/纯蓝）：
+ *   1. 插线 · 充电中       : 纯绿慢呼吸（2.4 s）
+ *   2. 插线 · 已充满       : 纯绿常亮
+ *   3. 运行异常（闪存满等） : 纯红三连快闪（每 1.8 s）
+ *   4. 纯电池 · 电量 <=15% : 红色呼吸，稍亮（每 3 s）
+ *   5/6. 纯电池 · 没连手机 : 绿色暗暗慢呼吸（每 5 s）——正常状态，不烦人
+ *   7. 纯电池 · 已连手机   : 蓝色暗暗慢呼吸（0.9 s 亮 + 1.4 s 暗，每 6 s） */
+static int led_step(void)
+{
+    static int64_t next_beat_ms = 0;
+    static int64_t next_batt_ms = 0;
+    static int64_t next_chg_poll_ms = 0;
+    static bool cached_chg = true;
+    static uint8_t breath_phase = 0; /* 0..59 -> 60 * 40 ms = 2.4 s */
+    static bool was_vbus = false;
+
+    int64_t now = k_uptime_get();
+
+    if (battery_vbus_present()) {
+        if (!was_vbus || now >= next_chg_poll_ms) {
+            cached_chg = battery_is_charging();
+            next_chg_poll_ms = now + 1000;
+            if (!was_vbus) {
+                breath_phase = 0;
+            }
+            was_vbus = true;
+        }
+
+        if (cached_chg) {
+            /* 充电中：纯绿慢呼吸，0..29 渐亮，30..59 渐暗；保留一点底亮，插着 USB 时 PWM 不关 */
+            uint32_t half = (breath_phase < 30u) ? breath_phase : (59u - breath_phase);
+            uint32_t t = (half * 255u) / 29u;
+            uint32_t lvl = 10u + (((t * t) >> 8) * 230u) / 255u; /* 保留极微弱底亮更丝滑 */
+            led_pwm_set(0, (uint8_t)lvl, 0); /* 充电中：纯绿慢呼吸（这颗灯混色会散开，只用单色） */
+            breath_phase = (uint8_t)((breath_phase + 1u) % 60u);
+            return 40;
+        } else {
+            led_pwm_stop();
+            set_led_green(true); /* 充满：绿灯常亮 */
+            return 500;
+        }
+    }
+
+    if (was_vbus) {
+        led_pwm_stop();
+        was_vbus = false;
+        next_beat_ms = now;
+        next_batt_ms = now;
+    }
+
+    if (now >= next_batt_ms) {
+        refresh_battery_pct();
+        next_batt_ms = now + 30000;
+    }
+
+    /* 出错：保留红色三连快闪（要醒目，而且很少出现） */
+    if (led_runtime_error) {
+        if (now >= next_beat_ms) {
+            led_pwm_stop();
+            led_error_triple_flash();
+            next_beat_ms = k_uptime_get() + 1800;
+        }
+        int64_t rem = next_beat_ms - k_uptime_get();
+        return rem <= 0 ? 20 : (rem > 250 ? 250 : (int)rem);
+    }
+
+    /* 其余状态全部是「呼吸」：渐亮 rise ms -> 渐暗 fall ms -> 熄灭到 period ms 再来。
+     * 亮度按平方曲线走（人眼感觉更均匀），峰值都不到满亮，不刺眼。 */
+    struct breath { uint8_t id, r, g, b, peak; uint16_t rise, fall, period; };
+    /* 平时都暗：峰值 1/4 左右。绿色在人眼里比蓝色亮，峰值再低一点。
+     * 连上 / 没连上靠颜色区分，节奏都慢，没连上不烦人（允许离线使用，以后还会存进 2 MB 闪存）。 */
+    static const struct breath LOW_BATT = {1, 1, 0, 0, 110, 600, 900, 3000};   /* 电量低：红，要提醒，稍亮 */
+    static const struct breath BUFFERING = {2, 0, 1, 0, 45, 900, 1400, 5000};  /* 没连上（在存闪存）：绿 */
+    static const struct breath SEARCHING = {3, 0, 1, 0, 45, 900, 1400, 5000};  /* 没连上：绿，慢 */
+    static const struct breath CONNECTED = {4, 0, 0, 1, 70, 900, 1400, 6000};  /* 已连上：蓝，慢，暗 */
+    const struct breath *p = (cached_batt_pct <= 15u)                  ? &LOW_BATT
+                             : (!is_connected && led_offline_buffering) ? &BUFFERING
+                             : (!is_connected)                          ? &SEARCHING
+                                                                        : &CONNECTED;
+    static uint8_t cur_id = 0;
+    static int64_t cycle_start = 0;
+    if (p->id != cur_id || now - cycle_start >= p->period) {
+        cur_id = p->id;           /* 状态一变就从头开始一轮 */
+        cycle_start = now;
+    }
+    int64_t t = now - cycle_start;
+    uint32_t f; /* 0..255 */
+    if (t < p->rise) {
+        f = (uint32_t)(t * 255 / p->rise);
+    } else if (t < p->rise + p->fall) {
+        f = 255u - (uint32_t)((t - p->rise) * 255 / p->fall);
+    } else {
+        led_pwm_stop();           /* 休息段：关掉 PWM，几乎不耗电 */
+        int64_t rem = p->period - t;
+        return rem <= 0 ? 20 : (rem > 250 ? 250 : (int)rem);
+    }
+    uint8_t lvl = (uint8_t)(((f * f) >> 8) * p->peak / 255u);
+    if (lvl == 0) {
+        led_pwm_stop();
+    } else {
+        led_pwm_set(p->r ? lvl : 0, p->g ? lvl : 0, p->b ? lvl : 0);
+    }
+    return 25;
 }
 
 void set_led_state()
@@ -235,8 +346,16 @@ int main(void)
     // Print and clear reset reason
     print_reset_reason();
 
+#if IS_ENABLED(CONFIG_BOARD_ENABLE_DCDC)
     NRF_POWER->DCDCEN = 1;
+#else
+    NRF_POWER->DCDCEN = 0;
+#endif
+#if IS_ENABLED(CONFIG_BOARD_ENABLE_DCDC_HV)
     NRF_POWER->DCDCEN0 = 1;
+#else
+    NRF_POWER->DCDCEN0 = 0;
+#endif
 
     LOG_INF("Booting...\n");
 
@@ -264,14 +383,19 @@ int main(void)
 
     softoff_check();
 
-    // Run the boot LED sequence
-    boot_led_sequence();
+    // Sleek single ice-blue breathing swell (~0.9 s) before BLE/mic start
+    led_boot_animation();
 
     // Initialize watchdog early to catch any freezes during boot
     err = watchdog_init();
     if (err) {
         LOG_WRN("Watchdog init failed (err %d), continuing without watchdog", err);
     }
+
+#ifdef CONFIG_OMI_DIAG_PCM
+    diag_pcm_run();
+    return 0;
+#endif
 
     // Enable battery
 #ifdef CONFIG_OMI_ENABLE_BATTERY
@@ -286,6 +410,7 @@ int main(void)
         LOG_ERR("Battery failed to start (err %d)", err);
         return err;
     }
+    refresh_battery_pct();
     LOG_INF("Battery initialized");
 #endif
 
@@ -366,16 +491,11 @@ int main(void)
     }
 #endif
 
-    // Indicate transport initialization
+    // Start transport
     LOG_PRINTK("\n");
     LOG_INF("Initializing transport...\n");
 
-    set_led_green(true);
-    set_led_green(false);
-
-    // Start transport
-    int transportErr;
-    transportErr = transport_start();
+    int transportErr = transport_start();
     if (transportErr) {
 #if defined(CONFIG_SOC_NRF5340_CPUAPP)
         LOG_ERR("Failed to start transport on App Core (err %d)", transportErr);
@@ -384,14 +504,7 @@ int main(void)
 #else
         LOG_ERR("Failed to start transport (err %d)", transportErr);
 #endif
-        // Blink green LED to indicate error
-        for (int i = 0; i < 5; i++) {
-            set_led_green(!gpio_pin_get_dt(&led_green));
-            k_msleep(200);
-        }
-        set_led_green(false);
-
-        return transportErr;
+        led_fatal_error_loop();
     }
 
 #ifdef CONFIG_OMI_ENABLE_SPEAKER
@@ -401,59 +514,32 @@ int main(void)
     LOG_PRINTK("\n");
     LOG_INF("Initializing codec...\n");
 
-    set_led_blue(true);
-
     // Audio codec(opus) callback
     set_codec_callback(codec_handler);
     err = codec_start();
     if (err) {
         LOG_ERR("Failed to start codec: %d", err);
-        // Blink blue LED to indicate error
-        for (int i = 0; i < 5; i++) {
-            set_led_blue(!gpio_pin_get_dt(&led_blue));
-            k_msleep(200);
-        }
-        set_led_blue(false);
-        return err;
+        led_fatal_error_loop();
     }
 
 #ifdef CONFIG_OMI_ENABLE_HAPTIC
     play_haptic_milli(500);
 #endif
-    set_led_blue(false);
 
     // Indicate microphone initialization
     LOG_PRINTK("\n");
     LOG_INF("Initializing microphone...\n");
 
-    set_led_red(true);
-    set_led_green(true);
-
     set_mic_callback(mic_handler);
     err = mic_start();
     if (err) {
         LOG_ERR("Failed to start microphone: %d", err);
-        // Blink red and green LEDs to indicate error
-        for (int i = 0; i < 5; i++) {
-            set_led_red(!gpio_pin_get_dt(&led_red));
-            set_led_green(!gpio_pin_get_dt(&led_green));
-            k_msleep(200);
-        }
-        set_led_red(false);
-        set_led_green(false);
-        return err;
+        led_fatal_error_loop();
     }
-
-    set_led_red(false);
-    set_led_green(false);
 
     // Indicate successful initialization
     LOG_PRINTK("\n");
     LOG_INF("Device initialized successfully\n");
-
-    set_led_blue(true);
-    k_msleep(1000);
-    set_led_blue(false);
 
     // Main loop
     LOG_PRINTK("\n");
@@ -461,9 +547,8 @@ int main(void)
 
     while (1) {
         watchdog_feed();
-
-        led_heartbeat();
-        k_msleep(500);
+        int sleep_ms = led_step();
+        k_msleep(sleep_ms);
     }
 
     // Unreachable
