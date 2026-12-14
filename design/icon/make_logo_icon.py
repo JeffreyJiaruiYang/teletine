@@ -1,7 +1,7 @@
 """Teletine 图标（照搭档试衣间的标志）：黄色圆角方块往左歪 9°，两只竖条眼睛。
 输出安卓自适应图标的各分辨率 PNG（前景、单色、老系统用的整张图标）和底色。
 
-用法（在 D:\\MyProject\\omi 下）：
+用法（在项目根目录下）：
     python design/icon/make_logo_icon.py
     python design/icon/make_logo_icon.py --bg DAEEE8 --face FFBE32
 """

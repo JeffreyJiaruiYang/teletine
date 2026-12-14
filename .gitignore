@@ -16,6 +16,7 @@ client/recordings/
 *.flac
 .env
 .env.*
+local_env.bat
 *.pem
 *.key
 *.bak

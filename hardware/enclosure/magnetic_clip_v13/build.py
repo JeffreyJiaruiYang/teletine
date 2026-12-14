@@ -391,7 +391,7 @@ def apply_biscuit_scallop_edge(shape, z0, z1, flat_x_windows=()):
 # ============================================================
 # CORE ENCLOSURE BUILDER
 # ============================================================
-def build_enclosure(length=25, thickness=4, centres=((9.50, 15.50), (27.50, 15.50)), x_centered=False, with_textures=True):
+def build_enclosure(length=25, thickness=4, centres=((9.50, 15.50), (27.50, 15.50)), x_centered=False, with_textures=True, *, decorate=None):
     """Build all 4 parts + verification for a given battery size and magnet center coordinates."""
     length_gain = length - 25
     thickness_gain = thickness - 4
@@ -553,8 +553,11 @@ def build_enclosure(length=25, thickness=4, centres=((9.50, 15.50), (27.50, 15.5
     # 10. Apply recessed soda-cracker faces + subtle scalloped biscuit edges on lid & plate (smooth cream tray!)
     stats = {}
     if with_textures:
-        plate, stats["plate_cracker_holes"] = apply_plate_top_texture(plate)
-        lid, stats["lid_cracker_holes"] = apply_lid_face_texture(lid, solids)
+        if decorate is None:
+            plate, stats["plate_cracker_holes"] = apply_plate_top_texture(plate)
+            lid, stats["lid_cracker_holes"] = apply_lid_face_texture(lid, solids)
+        else:
+            lid, plate, stats = decorate(lid, plate, solids)
 
         # Fade lid biscuit scallops flat cleanly across the USB-C opening on Y=0
         usb_flat = [(port_bounds.xmin - 0.65, port_bounds.xmax + 0.65, 1.5)]
@@ -671,16 +674,16 @@ def write_docs(folder, length, thickness, centres, x_centered, version_label, ex
 """, encoding="utf8")
 
 
-def export_variant(out_root, length, thickness, centres, x_centered, version_prefix, extra_note=""):
+def export_variant(out_root, length, thickness, centres, x_centered, version_prefix, extra_note="", *, decorate=None, notes=write_docs):
     tag = f"{length}x20x{thickness}"
     folder = out_root / tag
     folder.mkdir(parents=True, exist_ok=True)
     version = f"{version_prefix}-{tag}"
     print(f"Building {version} (centres={centres}, plate_skin={PLATE_BOTTOM_SKIN} mm)...")
-    parts, solids, cell, stats = build_enclosure(length, thickness, centres=centres, x_centered=x_centered, with_textures=True)
+    parts, solids, cell, stats = build_enclosure(length, thickness, centres=centres, x_centered=x_centered, with_textures=True, decorate=decorate)
     print("  Texture stats:", stats)
 
-    write_docs(folder, length, thickness, centres, x_centered, version_prefix.upper(), extra_note)
+    notes(folder, length, thickness, centres, x_centered, version_prefix.upper(), extra_note)
 
     assembly = cq.Assembly(name="Omi " + version.upper())
     for name, s in parts.items():

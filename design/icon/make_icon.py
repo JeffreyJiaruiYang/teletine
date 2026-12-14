@@ -1,6 +1,6 @@
 """把 design/icon/cat.png 变成 App 图标（安卓自适应图标）。
 
-用法（在 D:\\MyProject\\omi 下）：
+用法（在项目根目录下）：
     python design/icon/make_icon.py                 # 米色底
     python design/icon/make_icon.py --bg F8D034     # 换底色（十六进制）
     python design/icon/make_icon.py --scale 0.55    # 猫的大小（每个像素多少 dp，默认 0.55）

@@ -1,12 +1,12 @@
 """前端声音处理：高通滤波 → 分段 AGC → Silero VAD 切句 → 声音分类（挡掉音乐 / 杂音）
 
-照余音（D:\\reference\\yuyin，MIT）的做法：
+照余音（Yuyin，MIT）的做法：
   - AGC：每一小段把最响处拉到满幅的一半，最多放大 20 倍，前后平滑过渡（server/yuyin_server.py）
   - Silero VAD：门槛 0.35，停顿 0.6 秒算一句结束，最短 0.25 秒，最长 20 秒
   - 转写前用 AudioSet 声音分类判断「是不是人在说话」（asr/server.py：真对话 speech ≥0.95，歌 music ≥0.8，杂音都接近 0）
 我们自己加的：100 Hz 高通（去掉衣服蹭麦克风那种低频的咚咚声；推牌的咔哒是高频，靠 VAD 和声音分类挡）。
 Silero VAD 用 Teletoast（Remy）里写好的纯 NumPy 版本，安卓上也能跑；
-Silero VAD 是 MIT，那份 NumPy 移植的流式门控来自 Omi（MIT），见 D:\\project remy\\hub\\audio.py。
+Silero VAD 是 MIT，那份 NumPy 移植的流式门控来自 Omi 开源社区（MIT）。
 """
 import math
 from collections import deque

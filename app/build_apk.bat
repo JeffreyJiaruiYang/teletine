@@ -1,18 +1,19 @@
 @echo off
 setlocal
-set "JAVA_HOME=D:\dev\jdk17"
-set "ANDROID_HOME=D:\dev\android-sdk"
-set "PUB_CACHE=D:\dev\pub-cache"
-set "PATH=D:\dev\flutter\bin;D:\dev\jdk17\bin;D:\dev\android-sdk\platform-tools;%PATH%"
+rem Optional machine-specific overrides (gitignored): set JAVA_HOME, ANDROID_HOME, PUB_CACHE, FLUTTER_HOME
+if exist "%~dp0local_env.bat" call "%~dp0local_env.bat"
+if defined FLUTTER_HOME set "PATH=%FLUTTER_HOME%\bin;%PATH%"
+if defined JAVA_HOME set "PATH=%JAVA_HOME%\bin;%PATH%"
+if defined ANDROID_HOME set "PATH=%ANDROID_HOME%\platform-tools;%PATH%"
 
 cd /d "%~dp0"
-echo [Otolith] Building standalone Android APK...
+echo [Teletine] Building standalone Android APK...
 call flutter build apk --release --split-per-abi
 if errorlevel 1 (
-    echo [Otolith] Build FAILED.
+    echo [Teletine] Build FAILED. Ensure flutter, JDK 17, and Android SDK are on PATH or configured in local_env.bat.
     exit /b 1
 )
 echo.
-echo [Otolith] Done! Install arm64-v8a APK on most Android phones:
+echo [Teletine] Done! Install arm64-v8a APK on most Android phones:
 echo   %~dp0build\app\outputs\flutter-apk\app-arm64-v8a-release.apk
 endlocal
