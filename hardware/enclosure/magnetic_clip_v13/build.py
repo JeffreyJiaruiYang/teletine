@@ -355,21 +355,23 @@ def build_enclosure(length=27, thickness=5, centres=CENTRES, x_centered=True, wi
     assert abs(b.xlen - 17.78) < 0.01 and abs(b.ylen - 20.955) < 0.01
     assert abs(b.zmin - (FLOOR + PCB_STANDOFF)) < 1e-4
 
-    # USB face & rectangular aperture
-    usb_face = min((f for f in usb.Faces() if f.geomType() == "PLANE" and abs(f.normalAt().y) > 0.999),
-                   key=lambda f: f.Center().y)
-    port_bounds = usb_face.outerWire().BoundingBox()
-    assert abs(port_bounds.xlen - 8.94) < 0.01 and abs(port_bounds.zlen - 3.21) < 0.01
-    # USB face & rectangular aperture (fixed to USB-C jack height, independent of visual biscuit seam!)
+    # USB face & precision concentric rounded USB-C aperture (matches XIAO R1.25 + 0.20 mm gap -> R1.45 pill!)
     usb_face = min((f for f in usb.Faces() if f.geomType() == "PLANE" and abs(f.normalAt().y) > 0.999),
                    key=lambda f: f.Center().y)
     port_bounds = usb_face.outerWire().BoundingBox()
     assert abs(port_bounds.xlen - 8.94) < 0.01 and abs(port_bounds.zlen - 3.21) < 0.01
     usb_z0 = port_bounds.zmin - 0.20
     # Match top lid biscuit crust thickness EXACTLY to clothing_plate (PLATE_H = 3.60 mm)!
-    # Middle smooth tray becomes the symmetric sandwich cream filling (5.40 mm for 25x20x4, 6.40 mm for 27x20x5).
+    # Middle smooth tray becomes the symmetric sandwich cream filling (5.40 mm for standard 502025).
     seam = lid_h - PLATE_H
-    port = box(port_bounds.xmin - 0.20, port_bounds.xmax + 0.20, -2.0, 1.42, usb_z0 - 0.001, port_bounds.zmax + 0.20)
+    port_cx = (port_bounds.xmin + port_bounds.xmax) / 2.0
+    port_cz = (port_bounds.zmin + port_bounds.zmax) / 2.0
+    port_w = port_bounds.xlen + 0.40   # 9.34 mm (0.20 mm clearance per side)
+    port_h = port_bounds.zlen + 0.40   # 3.61 mm (0.20 mm clearance top & bottom)
+    port_r = 1.45                      # exact concentric offset of XIAO USB-C R1.25 + 0.20 mm!
+    port = (cq.Workplane("XZ", origin=(port_cx, 1.42, port_cz))
+            .rect(port_w, port_h).extrude(3.42)
+            .edges("|Y").fillet(port_r).val())
     usb_inside = relief(usb, 0.22, 0.22, usb_z0 - 0.10).intersect(box(0, L, 1.10, W, 0, lid_h))
 
     # 2. Standard 502025 (200 mAh, 27x20x5 mm) battery envelope & tight 5.10 mm cavity (5.0 mm max spec + 0.10 mm play -> Z=8.10)
@@ -397,9 +399,9 @@ def build_enclosure(length=27, thickness=5, centres=CENTRES, x_centered=True, wi
 
     for void in (pcb_space, cell_space, wire, usb_inside, port):
         tray, lid = tray.cut(void), lid.cut(void)
-    # Open-top vertical drop-in clearance on tray for PCB + USB-C shell (lid closes top of USB port cleanly!)
+    # Open-top vertical drop-in clearance on tray's inner rim for PCB + USB-C shell (keeps outer Y<1.10 rounded USB bezel!)
     tray = tray.cut(box(b.xmin - 0.20, b.xmax + 0.20, b.ymin - 0.15, b.ymax + 0.20, FLOOR, seam + 2.15))
-    tray = tray.cut(box(port_bounds.xmin - 0.20, port_bounds.xmax + 0.20, -2.0, usb.BoundingBox().ymax + 0.25, usb_z0 - 0.001, seam + 2.20))
+    tray = tray.cut(box(port_bounds.xmin - 0.20, port_bounds.xmax + 0.20, 1.10, usb.BoundingBox().ymax + 0.25, usb_z0 - 0.001, seam + 2.20))
 
     # Component clearances inside tray & lid
     lid = lid.cut(relief(shield, 0.32, 0.80, usb_z0 - 0.10))
@@ -597,13 +599,16 @@ def build_enclosure(length=27, thickness=5, centres=CENTRES, x_centered=True, wi
         clear(pressed, usb, "RST vs USB")
         for idx in (26, 27, 28, 29):
             clear(pressed, solids[idx], f"RST vs switch terminal {idx}")
-    # Verify vertical installation paths
+    # Verify vertical installation paths (both lid over XIAO and XIAO USB-C dropping straight into rounded tray cradle!)
     for dz in (0.25, 0.80, 1.60, 2.50, 4.00):
+        clear(tray, usb.translate((0, 0, dz)), f"USB drop-in tray dz={dz}")
         for idx in (18, 24, 25, 60):
             clear(lid_integrated.translate((0, 0, dz)), solids[idx], f"lid install dz={dz}")
             clear(tray, solids[idx].translate((0, 0, dz)), f"board install dz={dz}")
-    # Verify rectangular USB entry
-    plug = box(port_bounds.xmin - 0.19, port_bounds.xmax + 0.19, -1.0, port_bounds.ymin, usb_z0 + 0.01, port_bounds.zmax + 0.19)
+    # Verify concentric rounded USB-C plug entry (9.32 x 3.59 mm, R1.44 -> uniform 0.19 mm clearance around USB-C!)
+    plug = (cq.Workplane("XZ", origin=(port_cx, port_bounds.ymin, port_cz))
+            .rect(port_w - 0.02, port_h - 0.02).extrude(port_bounds.ymin + 1.0)
+            .edges("|Y").fillet(port_r - 0.01).val())
     for name in ("lid", "tray"):
         clear(parts[name], plug, "USB plug entry " + name)
     # Verify battery headroom (0.10 mm slip clearance above full 5.00 mm 502025 spec)
@@ -658,7 +663,8 @@ def write_docs(folder, length, thickness, centres, x_centered, version_label, ex
    - **衣服端背片底面蒙皮 `0.40 mm`**（仅 2 层 PLA，紧贴 PEI 打印平整耐磨；回收磁铁时用美工刀从底面轻轻划开即可无损取出）；**顶面保留 `1.00 mm`（5 层）封顶**（压纹处仍留 `0.60 mm` = 3 层）。
 4. **架空主板（`0.60 mm` 凸点垫高）+ 磁铁周 `2.00 mm` 深排线仓**：4 颗主板垫高凸点升至 **`0.60 mm`**（磁铁原地不动、顶壳内部同步多挖让位），主板在磁铁上方即有 `0.60 mm` 架空隙，排线区总净空达 **`2.60 mm`**，彻底消除红黑排线与黑胶带顶起（槽底仍留 `0.80 mm` = 4 层实心 PLA）。
 5. **齐平一体打印防丢 RST 按键（内置 + 独立双方案）**：`lid.stl` 已内置齐平 `rst` 按键（顶面与饼干外表面齐平、防误触），仅靠首层（`0.20 mm` 一层高）两根 `0.46 mm` 细丝与顶壳相连，内部预留 `0.30 mm` 轴孔 / `0.35 mm` 法兰仓 / `0.50 mm` 竖向防粘连大间隙 + `45°` 无悬空法兰——**默认直接打 `lid.stl` 即可**，装机后指甲轻按「咔哒」断丝即变为顺滑防丢活动键；**如需撞色（如白饼干配橙按键）**，直接用水口钳剪断/按出内置按键，换上独立打印的 `rst.stl` 即可。
-6. **对称鱼骨夹心饼干**：顶盖与衣服背片严格等厚（`3.60 mm`），均采用 52 波连续柔和饼干压边与内凹 0.40 mm 耳石鱼骨印框花纹；中间底壳保持 100% 光滑素面夹心层。推荐**白色打顶盖+衣服背片、橙色打中间底壳**（若想要撞色按键，再单独橙色打印 `rst.stl` 替换即可）。
+6. **精准圆角 USB-C 跑道口（`R1.45`）**：严格匹配 XIAO USB-C 金属外壳 `8.94 × 3.21 mm / R1.25` 轮廓并四周等距放宽 `0.20 mm`（`9.34 × 3.61 mm / R1.45`），底壳与顶盖打印方向均无悬空、主板可垂直顺滑落位。
+7. **对称鱼骨夹心饼干**：顶盖与衣服背片严格等厚（`3.60 mm`），均采用 52 波连续柔和饼干压边与内凹 0.40 mm 耳石鱼骨印框花纹；中间底壳保持 100% 光滑素面夹心层。推荐**白色打顶盖+衣服背片、橙色打中间底壳**（若想要撞色按键，再单独橙色打印 `rst.stl` 替换即可）。
 
 ## 3D 打印建议（PLA / 0.4 mm 喷嘴）
 
