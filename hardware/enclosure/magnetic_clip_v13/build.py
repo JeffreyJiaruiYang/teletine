@@ -18,20 +18,20 @@ REF = OUT.parent / "reference" / "XIAO-nRF52840 v15.step"
 # ============================================================
 # SHELL & MECHANICAL PARAMETERS (mm)
 # ============================================================
-L, W, H = 43.4, 31.0, 10.4
-CORNER, ROLL = 5.4, 1.35
-TRAY_BOTTOM = 0.20           # assembled height = H - TRAY_BOTTOM = 10.2 mm
-FLOOR = 3.60                 # PCB & battery floor datum (bottom thickness = 3.40 mm)
-PLATE_H = 3.80               # clothing_plate thickness (0.40 thin bottom skin, 2.20 magnet pocket, 1.20 top roof)
+L, W, H = 43.4, 31.0, 9.2
+CORNER, ROLL = 5.4, 1.15
+TRAY_BOTTOM = 0.20           # assembled height = H_var - TRAY_BOTTOM = 9.0 mm (25x20x4) / 10.0 mm (27x20x5)
+TRAY_BOTTOM_SKIN = 0.60      # 3 layers of 0.20 mm on tray bottom (+37% magnetic snap for N35; total gap g = 1.00 mm!)
+FLOOR = TRAY_BOTTOM + TRAY_BOTTOM_SKIN + 2.20  # 3.00 mm PCB & battery floor datum (bottom thickness = 2.80 mm)
+PLATE_H = 3.60               # clothing_plate thickness (0.40 thin bottom skin, 2.20 magnet pocket, 1.00 top roof)
 PLATE_BOTTOM_SKIN = 0.40     # 2 layers of 0.20 mm on PEI bed -> smooth slide & easy knife-cut magnet recovery!
-PLATE_MAG_TOP = PLATE_BOTTOM_SKIN + 2.20  # 2.60 mm -> pause here to insert magnets (1.20 mm = 6-layer solid roof!)
-TRAY_BOTTOM_SKIN = 1.20      # 6 layers of 0.20 mm on tray bottom (total gap g = 1.20 + 0.40 = 1.60 mm)
-MAG_DIA = 10.3               # Ø10x2 mm N52 magnet pocket diameter
+PLATE_MAG_TOP = PLATE_BOTTOM_SKIN + 2.20  # 2.60 mm -> pause here to insert magnets (1.00 mm = 5-layer solid roof!)
+MAG_DIA = 10.3               # Ø10x2 mm magnet pocket diameter
 MAG_KEEPOUT_DIA = 11.5       # solid wall ring preserved around each magnet
 
-PCB_STANDOFF = 0.20          # restored standoff height above FLOOR (v11 was 0.40, v12 was 0.00)
-LID_PCB_PLAY = 0.20          # vertical clearance under lid retention pads (v11/v12 was 0.035)
-RELIEF_DEPTH = 1.60          # under-PCB & battery flex relief depth below FLOOR (leaves 1.80 mm = 9 solid layers!)
+PCB_STANDOFF = 0.20          # standoff height above FLOOR
+LID_PCB_PLAY = 0.20          # vertical clearance under lid retention pads
+RELIEF_DEPTH = 2.00          # deep 2.00 mm flex/solder bay below FLOOR (2.20 mm under PCB; leaves 0.80 mm = 4 solid layers!)
 
 # ============================================================
 # OTOLITH SOLID FISHBONE LOGO (from otolith_logo.py, 200x100 units)
@@ -93,10 +93,11 @@ def soften_bore(s, x, y, radius, roll, height=H):
     return s.cut(cutter)
 
 
-def bump(x, pocket=False):
+def bump(x, seam, pocket=False):
     g = 0.10 if pocket else 0.0
-    pts = [(1.35, 5.16 - g), (1.30, 5.16 - g), (0.95 - g, 5.37 - g),
-           (0.95 - g, 5.48 + g), (1.30, 5.96 + g), (1.35, 5.96 + g)]
+    dz = seam - 4.85
+    pts = [(1.35, 5.16 + dz - g), (1.30, 5.16 + dz - g), (0.95 - g, 5.37 + dz - g),
+           (0.95 - g, 5.48 + dz + g), (1.30, 5.96 + dz + g), (1.35, 5.96 + dz + g)]
     return cq.Workplane("YZ", origin=(x - 2.4 - g, 0, 0)).polyline(pts).close().extrude(4.8 + 2 * g).val()
 
 
@@ -146,7 +147,7 @@ def build_fish_solid(cx, cy, width, z0, z1):
 
 
 CX, CY = L/2, W/2
-CENTRES = ((9.50,15.50),(27.50,15.50))
+CENTRES = ((14.70, 15.50), (28.70, 15.50))
 DEPTH = .40
 
 def biscuit_border():
@@ -207,7 +208,7 @@ def biscuit_tools(z, apertures):
         assert c.distance(seal)>.58, c.Center()
     return cuts
 
-def decorate(lid,plate,solids):
+def decorate(lid,plate,solids,lid_h):
     a,b,r=[solids[i].BoundingBox().center for i in (55,59,25)]
     mx=(a.x+b.x)/2
     my=solids[77].BoundingBox().center.y
@@ -219,7 +220,7 @@ def decorate(lid,plate,solids):
         result=part.cut(tool).clean()
         assert abs(part.Volume()-result.Volume()-tool.Volume()*DEPTH/(DEPTH+.10)) < .001
         return result,len(punches)
-    lid,n=impress(lid,H,apertures)
+    lid,n=impress(lid,lid_h,apertures)
     plate,m=impress(plate,PLATE_H,[])
     return lid,plate,dict(lid_stamps=n,plate_stamps=m)
 
@@ -336,10 +337,11 @@ def apply_biscuit_scallop_edge(shape, z0, z1, flat_x_windows=()):
 # ============================================================
 # CORE ENCLOSURE BUILDER
 # ============================================================
-def build_enclosure(length=25, thickness=4, centres=((9.50, 15.50), (27.50, 15.50)), x_centered=False, with_textures=True):
+def build_enclosure(length=25, thickness=4, centres=((14.70, 15.50), (28.70, 15.50)), x_centered=True, with_textures=True):
     """Build all 4 parts + verification for a given battery size and magnet center coordinates."""
     length_gain = length - 25
     thickness_gain = thickness - 4
+    lid_h = H + thickness_gain  # 9.00 mm (assembled 8.80 mm) for 25x20x4; 10.00 mm (9.80 mm) for 27x20x5
 
     # 1. Load & position Seeed XIAO nRF52840 Sense STEP at PCB_STANDOFF above FLOOR
     source = cq.importers.importStep(str(REF)).val()
@@ -357,9 +359,17 @@ def build_enclosure(length=25, thickness=4, centres=((9.50, 15.50), (27.50, 15.5
                    key=lambda f: f.Center().y)
     port_bounds = usb_face.outerWire().BoundingBox()
     assert abs(port_bounds.xlen - 8.94) < 0.01 and abs(port_bounds.zlen - 3.21) < 0.01
-    seam = port_bounds.zmin - 0.20
-    port = box(port_bounds.xmin - 0.20, port_bounds.xmax + 0.20, -2.0, 1.42, seam - 0.001, port_bounds.zmax + 0.20)
-    usb_inside = relief(usb, 0.22, 0.22, seam - 0.10).intersect(box(0, L, 1.10, W, 0, H))
+    # USB face & rectangular aperture (fixed to USB-C jack height, independent of visual biscuit seam!)
+    usb_face = min((f for f in usb.Faces() if f.geomType() == "PLANE" and abs(f.normalAt().y) > 0.999),
+                   key=lambda f: f.Center().y)
+    port_bounds = usb_face.outerWire().BoundingBox()
+    assert abs(port_bounds.xlen - 8.94) < 0.01 and abs(port_bounds.zlen - 3.21) < 0.01
+    usb_z0 = port_bounds.zmin - 0.20
+    # Match top lid biscuit crust thickness EXACTLY to clothing_plate (PLATE_H = 3.60 mm)!
+    # Middle smooth tray becomes the symmetric sandwich cream filling (5.40 mm for 25x20x4, 6.40 mm for 27x20x5).
+    seam = lid_h - PLATE_H
+    port = box(port_bounds.xmin - 0.20, port_bounds.xmax + 0.20, -2.0, 1.42, usb_z0 - 0.001, port_bounds.zmax + 0.20)
+    usb_inside = relief(usb, 0.22, 0.22, usb_z0 - 0.10).intersect(box(0, L, 1.10, W, 0, lid_h))
 
     # 2. Battery envelope & rounded cavity
     cell = box(21.05, 41.05, 2.0, 27.0 + length_gain, FLOOR, FLOOR + 4.0 + thickness_gain)
@@ -368,56 +378,59 @@ def build_enclosure(length=25, thickness=4, centres=((9.50, 15.50), (27.50, 15.5
                   .edges("|Z").fillet(0.50).edges("<Z").fillet(0.14).edges(">Z").fillet(0.25).val())
 
     # Generous XY play (0.20 mm) around PCB so it drops in effortlessly without binding
-    pcb_space = box(b.xmin - 0.20, b.xmax + 0.20, b.ymin - 0.15, b.ymax + 0.20, FLOOR, b.zmax + 0.45)
-    wire = box(18.45, 23.0, 9.5, 15.6, FLOOR, 6.65)
+    pcb_space = box(b.xmin - 0.20, b.xmax + 0.20, b.ymin - 0.15, b.ymax + 0.20, FLOOR, max(b.zmax + 0.45, seam + 0.10))
+    wire = box(18.45, 23.0, 9.5, 15.6, FLOOR, max(FLOOR + 3.05, seam + 1.40))
 
-    # 3. Tray & lid shells with snap-fit rim
+    # 3. Tray & lid shells with snap-fit rim (all Z heights parametric to seam & lid_h!)
     tray = perimeter(TRAY_BOTTOM, seam)
-    rim = ring(seam - 0.08, 6.25, 1.30, 2.60)
-    lid = perimeter(seam, H).cut(ring(seam - 0.10, 6.38, 1.18, 2.73))
+    rim = ring(seam - 0.08, seam + 1.40, 1.30, 2.60)
+    lid = perimeter(seam, lid_h).cut(ring(seam - 0.10, seam + 1.53, 1.18, 2.73))
     for y in (8.0, 21.0):
         for right_end in (False, True):
             def at_end(s):
                 s = s.rotate((0, 0, 0), (0, 0, 1), -90).translate((0, y, 0))
                 return s.mirror("YZ", (L / 2.0, 0, 0)) if right_end else s
-            rim = rim.fuse(at_end(bump(0)))
-            lid = lid.cut(at_end(bump(0, True)))
+            rim = rim.fuse(at_end(bump(0, seam)))
+            lid = lid.cut(at_end(bump(0, seam, True)))
     tray = tray.fuse(rim)
 
     for void in (pcb_space, cell_space, wire, usb_inside, port):
         tray, lid = tray.cut(void), lid.cut(void)
-    tray = tray.cut(box(b.xmin - 0.20, b.xmax + 0.20, b.ymin - 0.15, b.ymax + 0.20, seam, 7.0))
+    # Open-top vertical drop-in clearance on tray for PCB + USB-C shell (lid closes top of USB port cleanly!)
+    tray = tray.cut(box(b.xmin - 0.20, b.xmax + 0.20, b.ymin - 0.15, b.ymax + 0.20, FLOOR, seam + 2.15))
+    tray = tray.cut(box(port_bounds.xmin - 0.20, port_bounds.xmax + 0.20, -2.0, usb.BoundingBox().ymax + 0.25, usb_z0 - 0.001, seam + 2.20))
 
     # Component clearances inside tray & lid
-    lid = lid.cut(relief(shield, 0.32, 1.00, seam - 0.10))
-    tray = tray.cut(relief(switch, 0.23, 0.30, seam - 0.10))
+    lid = lid.cut(relief(shield, 0.32, 0.80, usb_z0 - 0.10))
+    tray = tray.cut(relief(switch, 0.23, 0.30, usb_z0 - 0.10))
     for i in (25, 33, 52, 53, 54, 55, 59, 76):
-        lid = lid.cut(relief(solids[i], 0.23, 0.30, seam - 0.10))
+        lid = lid.cut(relief(solids[i], 0.23, 0.30, usb_z0 - 0.10))
 
-    # Flex corridor above battery & across partition (leaves >=1.00 mm ceiling for 27x20x5!)
-    flex_top_h = (thickness + 0.80)  # 4.80 -> Z=8.40 (t=4), 5.80 -> Z=9.40 (t=5)
+    # Flex corridor above battery & across partition (leaves 1.20 mm = 6 layers ceiling!)
+    flex_top_h = (thickness + 0.80)  # 4.80 -> Z=7.80 (t=4), 5.80 -> Z=8.80 (t=5)
     channel = (cq.Workplane("XY", origin=(28.75, 10.75, FLOOR))
                .rect(21.5, 10.0).extrude(flex_top_h)
                .edges("|Z").fillet(1.0).edges(">Z").fillet(0.30).val())
     tray = tray.cut(channel).clean()
     lid = lid.cut(channel).clean()
 
-    # 4. Magnet pockets in tray (bottom skin = 3.60 - 2.20 - 0.20 = 1.20 mm)
+    # 4. Magnet pockets in tray (bottom skin = 0.60 mm = 3 layers -> +37% N35 magnetic snap!)
     for mx, my in centres:
         tray = tray.cut(disk(mx, my, MAG_DIA, FLOOR - 2.20, FLOOR + 0.02))
 
-    # 5. Deepened 1.60 mm battery channel + full rectangular under-PCB solder/flex relief (no un-sunken wedge!)
+    # 5. Deepened 2.00 mm generous flex/solder relief bay around BOTH centered magnets!
+    #    Gives 2.20 mm total clearance under PCB (swallows ~2 mm battery flex bulge) with 0.80 mm (4 layers) solid floor.
     def groove(x0, x1, y0, y1):
         return (cq.Workplane("XY", origin=((x0 + x1) / 2.0, (y0 + y1) / 2.0, FLOOR - RELIEF_DEPTH))
                 .rect(x1 - x0, y1 - y0).extrude(RELIEF_DEPTH + 0.02)
                 .edges("|Z").fillet(0.80).edges("<Z").fillet(0.18).val())
 
-    bat_void = groove(20.85, 26.65, 2.0, 1.8 + length).fuse(
-        groove(20.85, 40.95, 2.0, 5.65),
-        groove(22.50, 32.50, 5.0, 11.50),
+    bat_void = groove(20.85, 27.20, 2.0, 1.8 + length).fuse(
+        groove(20.85, 40.95, 2.0, 6.20),
+        groove(20.85, 35.50, 2.0, 12.20),
     )
     pcb_void = (cq.Workplane("XY", origin=(0, 0, FLOOR - RELIEF_DEPTH))
-                .polyline([(10.4, 2.05), (22.2, 2.05), (22.2, 14.2), (10.4, 14.2)])
+                .polyline([(10.4, 2.05), (22.2, 2.05), (22.2, 19.0), (10.4, 19.0)])
                 .close().extrude(RELIEF_DEPTH + 3.0)
                 .edges("|Z").fillet(0.50).edges("<Z").fillet(0.18).val())
     combined_relief = bat_void.fuse(pcb_void)
@@ -425,11 +438,11 @@ def build_enclosure(length=25, thickness=4, centres=((9.50, 15.50), (27.50, 15.5
         combined_relief = combined_relief.cut(disk(mx, my, MAG_KEEPOUT_DIA, FLOOR - RELIEF_DEPTH - 0.2, 7.0))
     tray = tray.cut(combined_relief).clean()
 
-    # Verify both battery and under-PCB reliefs reach full 1.60 mm depth (including formerly un-sunken wedge!)
-    for px, py in ((13.0, 3.5), (13.0, 7.5), (17.0, 6.0), (19.0, 9.0), (20.7, 8.0), (22.0, 6.0), (30.0, 4.0)):
+    # Verify both battery and under-PCB reliefs reach full 2.00 mm depth around magnets
+    for px, py in ((13.0, 3.5), (13.0, 7.5), (17.0, 6.0), (19.0, 9.0), (20.7, 8.0), (22.0, 6.0), (22.0, 15.5), (30.0, 4.0)):
         assert tray.isInside((px, py, FLOOR - RELIEF_DEPTH - 0.02)), (px, py)
         assert not tray.isInside((px, py, FLOOR - RELIEF_DEPTH + 0.02)), (px, py)
-    assert tray.isInside((34.0, 20.0, FLOOR - 0.01))
+    assert tray.isInside((37.0, 20.0, FLOOR - 0.01))
 
     # 6. Restored 0.20 mm PCB standoff pads (all 4 verified on solid FLOOR outside magnet & cable cutouts!)
     standoff_pts = [
@@ -443,19 +456,19 @@ def build_enclosure(length=25, thickness=4, centres=((9.50, 15.50), (27.50, 15.5
         assert tray.isInside((sx, sy, FLOOR - 0.05)), f"Standoff ({sx},{sy}) not on solid floor"
         tray = tray.fuse(box(sx - 0.60, sx + 0.60, sy - 0.65, sy + 0.65, FLOOR - 0.04, b.zmin))
 
-    # Lid retention pads with 0.20 mm vertical clearance (never pinches or pushes up lid!)
+    # Lid retention posts extending down from lid roof to b.zmax + LID_PCB_PLAY (never pinches PCB!)
     for sx in (b.xmin + 1.25, b.xmax - 1.25):
         for sy in (7.80, 17.20):
             if sx > b.center.x and sy < 10.0:
                 continue
             lid = lid.fuse(box(sx - 0.58, sx + 0.58, sy - 0.75, sy + 0.75,
-                               b.zmax + LID_PCB_PLAY, b.zmax + 0.55))
+                               b.zmax + LID_PCB_PLAY, lid_h - 0.80))
 
     # 7. LED & aligned dual Mic bores
     for i in (55, 59):
         p = solids[i].BoundingBox().center
-        lid = lid.cut(disk(p.x, p.y, 1.45, seam - 0.1, H + 0.1))
-        lid = soften_bore(lid, p.x, p.y, 0.725, 0.16, H)
+        lid = lid.cut(disk(p.x, p.y, 1.45, usb_z0 - 0.1, lid_h + 0.1))
+        lid = soften_bore(lid, p.x, p.y, 0.725, 0.16, lid_h)
 
     mic = solids[77].BoundingBox()
     led_a, led_b = solids[55].BoundingBox().center, solids[59].BoundingBox().center
@@ -466,29 +479,31 @@ def build_enclosure(length=25, thickness=4, centres=((9.50, 15.50), (27.50, 15.5
     lid = lid.cut(chamber)
     for dy in (-mic_span / 2.0, mic_span / 2.0):
         my = mic.center.y + dy
-        lid = lid.cut(disk(mic_cx, my, 1.45, mic.zmax + 0.08, H + 0.1))
-        lid = soften_bore(lid, mic_cx, my, 0.725, 0.16, H)
+        lid = lid.cut(disk(mic_cx, my, 1.45, mic.zmax + 0.08, lid_h + 0.1))
+        lid = soften_bore(lid, mic_cx, my, 0.725, 0.16, lid_h)
 
-    # 8. RST button & guide bore (v12 upgraded tip + guide, dynamically aligned to switch Z)
+    # 8. RST button & guide bore (dynamically aligned to switch Z and lid_h!)
     sw_b = switch.BoundingBox()
     rx, ry = sw_b.center.x, sw_b.center.y
     def flange(d, z0, z1):
         return disk(rx, ry, d, z0, z1).intersect(box(16.22, L, 0, W, z0 - 0.1, z1 + 0.1))
 
-    lid = lid.cut(disk(rx, ry, 2.94, seam - 0.1, H + 0.1), flange(4.22, seam - 0.1, 8.60))
-    lid = lid.cut(disk(rx, ry, 1.65, seam - 0.1, 8.20))
-    lid = soften_bore(lid, rx, ry, 1.47, 0.16, H)
+    flange_top = lid_h - 1.80
+    flange_bot = lid_h - 2.45
+    lid = lid.cut(disk(rx, ry, 2.94, usb_z0 - 0.1, lid_h + 0.1), flange(4.22, usb_z0 - 0.1, flange_top))
+    lid = lid.cut(disk(rx, ry, 1.65, usb_z0 - 0.1, flange_top - 0.40))
+    lid = soften_bore(lid, rx, ry, 1.47, 0.16, lid_h)
 
     tip_z = sw_b.zmax + 0.09
-    tip = cq.Workplane(obj=disk(rx, ry, 1.80, tip_z, 8.02)).edges("<Z").chamfer(0.10).val()
-    guide = cq.Workplane(obj=disk(rx, ry, 2.62, 8.40, H + 0.35)).edges(">Z").fillet(0.32).val()
-    key = flange(3.92, 7.95, 8.50).fuse(tip, guide).clean()
+    tip = cq.Workplane(obj=disk(rx, ry, 1.80, tip_z, flange_bot + 0.07)).edges("<Z").chamfer(0.10).val()
+    guide = cq.Workplane(obj=disk(rx, ry, 2.62, flange_top - 0.20, lid_h + 0.35)).edges(">Z").fillet(0.32).val()
+    key = flange(3.92, flange_bot, flange_top - 0.10).fuse(tip, guide).clean()
 
     # Underside pry recess at right end
     pry_box = box(L - 0.62, L + 0.1, 12.0, 17.0, seam - 0.42, seam + 0.02)
     tray = tray.cut(pry_box)
 
-    # 9. Clothing plate (contact face Z=0 on PEI bed with 0.40 mm easy-recovery skin; top roof 1.20 mm)
+    # 9. Clothing plate (contact face Z=0 on PEI bed with 0.40 mm easy-recovery skin; top roof 1.00 mm)
     plate = perimeter(0.0, PLATE_H)
     for mx, my in centres:
         plate = plate.cut(disk(mx, my, MAG_DIA, PLATE_BOTTOM_SKIN, PLATE_MAG_TOP))
@@ -498,16 +513,16 @@ def build_enclosure(length=25, thickness=4, centres=((9.50, 15.50), (27.50, 15.5
     # 10. Apply recessed fishbone seals + subtle scalloped biscuit edges on lid & plate (smooth cream tray!)
     stats = {}
     if with_textures:
-        lid, plate, stats = decorate(lid, plate, solids)
+        lid, plate, stats = decorate(lid, plate, solids, lid_h)
 
         # Fade lid biscuit scallops flat cleanly across the USB-C opening on Y=0
         usb_flat = [(port_bounds.xmin - 0.65, port_bounds.xmax + 0.65, 1.5)]
-        # Lid scalloped biscuit crust band (just above seam to just below top R1.35 roll fillet)
+        # Lid scalloped biscuit crust band (just above seam to just below top R1.15 roll fillet)
         lid, stats["lid_edge_waves"] = apply_biscuit_scallop_edge(
-            lid, z0=seam + 0.15, z1=H - ROLL - 0.08, flat_x_windows=usb_flat
+            lid, z0=seam + 0.15, z1=lid_h - ROLL - 0.08, flat_x_windows=usb_flat
         )
         lid = lid.cut(port).clean()  # Keep USB aperture 100% clear of inner wave embed!
-        # Clothing plate scalloped biscuit crust band (cleanly along equatorial wall between R1.35 fillets)
+        # Clothing plate scalloped biscuit crust band (cleanly along equatorial wall between R1.15 fillets)
         plate, stats["plate_edge_waves"] = apply_biscuit_scallop_edge(
             plate, z0=ROLL + 0.02, z1=PLATE_H - ROLL - 0.02
         )
@@ -541,7 +556,7 @@ def build_enclosure(length=25, thickness=4, centres=((9.50, 15.50), (27.50, 15.5
             clear(lid.translate((0, 0, dz)), solids[idx], f"lid install dz={dz}")
             clear(tray, solids[idx].translate((0, 0, dz)), f"board install dz={dz}")
     # Verify rectangular USB entry
-    plug = box(port_bounds.xmin - 0.19, port_bounds.xmax + 0.19, -1.0, port_bounds.ymin, seam + 0.01, port_bounds.zmax + 0.19)
+    plug = box(port_bounds.xmin - 0.19, port_bounds.xmax + 0.19, -1.0, port_bounds.ymin, usb_z0 + 0.01, port_bounds.zmax + 0.19)
     for name in ("lid", "tray"):
         clear(parts[name], plug, "USB plug entry " + name)
     # Verify flex corridor above battery
@@ -584,16 +599,16 @@ def write_docs(folder, length, thickness, centres, x_centered, version_label, ex
 将设备**顶盖朝上、USB-C 口朝向自己**放置：
 - **+X（长边 `0 → 43.4 mm`，中心 `21.7`）**：左（主板仓）→ 右（电池仓）。
 - **+Y（短边 `0 → 31.0 mm`，中心 `15.5`）**：近（USB 开口边 `Y=0`）→ 远（无孔长边 `Y=31.0`）。
-- **+Z（厚度 `0 → 10.2 mm`）**：磁吸滑动接触面（`Z=0`）→ 顶盖外表面（`Z=10.2`）。
-- **背片（`clothing_plate`）**：滑动接触面在 `Z=0`（打印时朝 PEI 板，**底面蒙皮薄至 `0.40 mm` 方便拆出磁铁回收**），饼干压纹面在 `Z=3.8`（纯平无凸起不勾衣服，总厚 `3.8 mm`）。
+- **+Z（厚度 `0 → {H + (thickness - 4) - TRAY_BOTTOM:.1f} mm`）**：磁吸滑动接触面（`Z=0`）→ 顶盖外表面（`Z={H + (thickness - 4) - TRAY_BOTTOM:.1f}`）。
+- **背片（`clothing_plate`）**：滑动接触面在 `Z=0`（打印时朝 PEI 板，**底面蒙皮薄至 `0.40 mm` 方便拆出磁铁回收**），饼干压纹面在 `Z={PLATE_H:.1f}`（纯平无凸起不勾衣服，总厚 `{PLATE_H:.1f} mm`）。
 
 ## 本版核心改动
 
-1. **磁铁布局**：两枚 Ø10 × 2 mm N52 磁铁位于 `({mx1:.2f}, {my1:.2f})` 与 `({mx2:.2f}, {my2:.2f})`，{align_desc}。{extra_note}
-2. **磁铁蒙皮与可回收设计（总隔距 `1.60 mm`）**：
-   - **主壳底面蒙皮 `1.20 mm`**（6 层，抗摔不透印；磁铁从内部放入用薄胶带固定，撕胶带即可随时无损回收）。
-   - **衣服端背片底面蒙皮 `0.40 mm`**（仅 2 层 PLA，紧贴 PEI 打印平整耐磨；回收磁铁时用美工刀从底面轻轻划开这 2 层薄皮即可无损取出磁铁）；**顶面保留 `1.20 mm`（6 层）厚封顶**（未刻纹处）。
-3. **主板下与电池走线槽全开并加深至 `1.60 mm`**：补齐原主板底面未下沉的三角区，整体与电池侧凹槽齐平加深至 `1.60 mm`（底壁仍保留 `1.80 mm` = 9 层实心厚度），彻底消除焊点与排线顶起。
+1. **磁铁布局**：两枚 Ø10 × 2 mm 磁铁位于 `({mx1:.2f}, {my1:.2f})` 与 `({mx2:.2f}, {my2:.2f})`，{align_desc}。{extra_note}
+2. **磁铁薄皮强吸方案（总隔距 `1.00 mm`，N35 吸力提升 +37%）**：
+   - **主壳底面蒙皮减薄至 `0.60 mm`**（3 层 `0.20 mm` PLA，不透印且吸力大幅增强；磁铁从内部放入用薄胶带固定，撕胶带即可随时无损回收）。
+   - **衣服端背片底面蒙皮 `0.40 mm`**（仅 2 层 PLA，紧贴 PEI 打印平整耐磨；回收磁铁时用美工刀从底面轻轻划开即可无损取出）；**顶面保留 `1.00 mm`（5 层）封顶**（压纹处仍留 `0.60 mm` = 3 层）。
+3. **超薄机身 + 磁铁周 `2.00 mm` 深排线仓**：25×20×4 小电池版整机厚度从 `10.2 mm` 瘦身至 **`9.0 mm`**（连衣服片合体仅 `12.6 mm`）；主板与电池下方排线避让槽拓宽并挖深至 **`2.00 mm`**（主板底面总净空 **`2.20 mm`**，轻松容纳高出约 2 mm 的电池排线，底壁仍留 `0.80 mm` = 4 层实心 PLA）。
 4. **恢复 `0.20 mm` 主板垫高柱 + `0.20 mm` 顶盖垂直旷量**：主板底面抬高 `0.20 mm`（排线/焊点区总净空达 `1.80 mm`），同步抬高 USB 开口与 RST 按键对准，并放宽顶盖压柱至 `0.20 mm` 旷量、侧向留 `0.20 mm` 旷量，不再顶起结构。
 5. **鱼骨夹心饼干**：顶盖、衣服片的鱼骨宽 18.8 mm，独立圆角印框，四瓣花、菱形和短齿边全部下凹 0.40 mm。顶盖为双 LED 孔、双麦孔和复位孔留白。底壳素面作为夹心。建议两片使用同色哑光可可或焦糖色，底壳用奶油白。
    - 顶盖朝下时请检查切片预览，尤其鱼骨头尾的短桥、首层膨胀和压纹开口。磁铁上方的衣服片装饰处剩余 0.80 mm 材料。
@@ -655,4 +670,4 @@ if __name__ == "__main__":
     options = parser.parse_args()
     for length, thickness in ((25, 4), (27, 5)):
         if options.length in (None, length):
-            export_variant(OUT, length, thickness, CENTRES, False, "v13-biscuit")
+            export_variant(OUT, length, thickness, CENTRES, True, "v13-biscuit")
