@@ -1,0 +1,997 @@
+import 'dart:async';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_local_notifications/flutter_local_notifications.dart';
+import 'package:flutter_reactive_ble/flutter_reactive_ble.dart';
+import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
+
+import '../audio/audio_front.dart';
+import '../audio/model_manager.dart';
+import '../audio/opus_channel.dart';
+import '../audio/replay_gate.dart';
+import '../audio/speech_pipeline.dart';
+import '../llm/organizer_service.dart';
+import '../models/app_models.dart';
+import '../sensors/slide_fusion.dart';
+import '../storage/local_db.dart';
+import 'opus_bundle.dart';
+
+// Omi BLE GATT UUIDs (from firmware/omi_devkit_softoff/src/transport.c & button.c)
+final _audioService = Uuid.parse('19B10000-E8F2-537E-4F6C-D104768A1214');
+final _audioData = Uuid.parse('19B10001-E8F2-537E-4F6C-D104768A1214');
+final _audioFormat = Uuid.parse('19B10002-E8F2-537E-4F6C-D104768A1214');
+final _buttonService = Uuid.parse('23BA7924-0000-1000-7450-346EAC492E92');
+final _buttonData = Uuid.parse('23BA7925-0000-1000-7450-346EAC492E92');
+final _imuService = Uuid.parse('32403790-0000-1000-7450-BF445E5829A2');
+final _imuData = Uuid.parse('32403791-0000-1000-7450-BF445E5829A2');
+final _batteryService = Uuid.parse('180F');
+final _batteryLevel = Uuid.parse('2A19');
+
+class HeardBanner {
+  const HeardBanner({
+    this.time,
+    required this.text,
+    this.busy = false,
+    this.rejected = false,
+    this.score,
+    this.isDefault = false,
+  });
+
+  final String? time;
+  final String text;
+  final bool busy;
+  final bool rejected;
+  final double? score;
+  final bool isDefault;
+}
+
+class PendantController extends ChangeNotifier {
+  PendantController() {
+    db = LocalDb();
+    organizer = OrganizerService(db);
+  }
+
+  late final LocalDb db;
+  late final OrganizerService organizer;
+  final ModelManager modelManager = ModelManager();
+  final OpusDecoderChannel _opus = OpusDecoderChannel();
+  final SpeechPipeline _speech = SpeechPipeline();
+  final replayGate = ReplayGate();
+  final FlutterReactiveBle _ble = FlutterReactiveBle();
+  final FlutterLocalNotificationsPlugin _notes =
+      FlutterLocalNotificationsPlugin();
+
+  late FusionModel _fusionModel;
+  late SlideFusionDetector _slideDetector;
+
+  // Settings & models
+  AppSettings settings = const AppSettings();
+  ModelPaths? modelPaths;
+  bool downloadingModels = false;
+  ModelDownloadProgress? downloadProgress;
+  String? modelError;
+  bool asrReady = false;
+  bool speakerModelAvailable = false;
+  bool voiceEnrolled = false;
+  String modelsDirHint = '';
+
+  // BLE state
+  String linkState = 'scanning'; // scanning | connected | disconnected
+  String? deviceName;
+  String? _connectedId;
+  int? battery;
+  bool batteryCharging = false;
+  bool imuActive = false;
+  int lostPackets = 0;
+  int audioPackets = 0;
+  int audioBundles = 0;
+  int bundledFrames = 0;
+  int invalidBundles = 0;
+  void Function(Int16List)? onLabPcm;
+  int audioConnectionEpoch = 0;
+  int decodedSamples = 0;
+  double lastRms = 0.0;
+  int sessionSecs = 0;
+  DateTime? _connectedAt;
+  int? _lastAudioSeq;
+  final BytesBuilder _fragBuf = BytesBuilder(copy: false);
+  int _lastFragMs = 0;
+  int _lastFragIdx = -1;
+
+  int get opusDecodedFrames => _opus.decodedFrames;
+  int get opusDecodeErrors => _opus.decodeErrors;
+  String? get opusLastError => _opus.lastError;
+
+  // Waveform (96 bars = last 9.6 s at 10 Hz)
+  static const int waveBars = 96;
+  final List<double> waveHistory = List<double>.filled(waveBars, 0.0, growable: true);
+  double _rmsAccum = 0.0;
+  int _rmsCount = 0;
+
+  // Heard strip & notifications
+  HeardBanner heard = const HeardBanner(
+    text: '对吊坠说「欧米欧米」，再说想记的事。',
+    isDefault: true,
+  );
+  int? freshItemId;
+  String activeTab = 'task'; // task | log | memo | cal | said
+
+  // Data
+  List<RingItem> items = [];
+  List<TranscriptLine> transcripts = [];
+  SlideBreakdown slideToday = const SlideBreakdown();
+  Map<String, int> slideDays = {};
+  List<BatteryPoint> batteryHistory = [];
+  String slideLiveText = '';
+  String slideMetaText = '默认物理模型（正 0 / 负 0）';
+  bool slideCalibrating = false;
+  int slideCalibCountdown = 0;
+
+  // Voice enrollment state
+  bool enrollingVoice = false;
+  int enrollCountdown = 0;
+  final List<int> _enrollSamples = [];
+  int _enrollNeeded = 0;
+  String? enrollStatusText;
+
+  // Internal subscriptions & timers
+  StreamSubscription? _scanSub, _connSub, _audioSub, _buttonSub, _imuSub, _speechSub;
+  Timer? _tick100ms, _secTimer, _batteryTimer, _passiveTimer, _pendingTimer, _enrollTimer, _calibTimer;
+  final List<Uint8List> _opusBatch = [];
+  bool _decodingBatch = false;
+  final List<String> _passiveQueue = [];
+  String _passiveContext = '';
+  bool _llmBusy = false;
+  bool _started = false;
+
+  int get pendingCount => items.where((i) => i.kind == 'pending').length;
+  LiveImuSnapshot get liveImu => _slideDetector.live;
+
+  Future<void> start() async {
+    if (_started) return;
+    _started = true;
+
+    settings = await db.loadSettings();
+    modelsDirHint = await modelManager.modelsDirPath;
+
+    final docDir = await getApplicationDocumentsDirectory();
+    _fusionModel = await FusionModel.load(p.join(docDir.path, 'slide_fusion_model.json'));
+    _slideDetector = SlideFusionDetector(_fusionModel);
+    _refreshSlideMetaText();
+
+    await _notes.initialize(
+      settings: const InitializationSettings(
+        android: AndroidInitializationSettings('ic_stat_teletine'),
+      ),
+    );
+
+    await reloadAllData();
+    await _opus.init();
+    _speechSub = _speech.events.listen(_onSpeechEvent);
+    await refreshModelsAndStartSpeech();
+
+    // 10 Hz timer: decode batched Opus frames, update waveform bar, check IMU calibration
+    _tick100ms = Timer.periodic(const Duration(milliseconds: 100), (_) {
+      _flushOpusBatch();
+      _pushWaveBar();
+      _checkSlideCalibration();
+    });
+
+    _secTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (_connectedAt != null && linkState == 'connected') {
+        sessionSecs = DateTime.now().difference(_connectedAt!).inSeconds;
+        notifyListeners();
+      }
+    });
+
+    // Passive everyday speech batch digest every 60s
+    _passiveTimer = Timer.periodic(const Duration(seconds: 60), (_) {
+      _flushPassive();
+    });
+
+    // Retry offline pending items every 90s when API is configured
+    _pendingTimer = Timer.periodic(const Duration(seconds: 90), (_) {
+      if (pendingCount > 0 && settings.apiConfigured) {
+        flushPending();
+      }
+    });
+
+    _scanAndConnect();
+  }
+
+  Future<void> reloadAllData() async {
+    items = await db.loadItems();
+    transcripts = await db.loadRecentTranscripts(limit: 300);
+    slideToday = await db.loadTodaySlideBreakdown();
+    slideDays = await db.loadSlideDays();
+    batteryHistory = await db.loadBatteryHistory(hours: 48);
+    notifyListeners();
+  }
+
+  Future<void> updateSettings(AppSettings next) async {
+    settings = next;
+    await db.saveSettings(next);
+    _speech.setVoiceCheckEnabled(next.voiceCheckEnabled);
+    _speech.setKeepAudio(next.keepAudio);
+    if (next.keepAudioDays != settings.keepAudioDays || !next.keepAudio) unawaited(pruneAudio(next));
+    notifyListeners();
+    if (next.apiConfigured && pendingCount > 0) {
+      unawaited(flushPending());
+    }
+  }
+
+  /// 删掉超过保留天数的录音（按日期文件夹删）。关掉「保存录音」时不删已有的，只是不再存新的。
+  Future<void> pruneAudio(AppSettings s) async {
+    try {
+      final root = Directory(p.join((await getApplicationDocumentsDirectory()).path, 'audio'));
+      if (!await root.exists()) return;
+      final cut = todayYmd(DateTime.now().subtract(Duration(days: s.keepAudioDays)));
+      await for (final e in root.list()) {
+        final name = p.basename(e.path);
+        if (e is Directory && RegExp(r'^\d{4}-\d{2}-\d{2}$').hasMatch(name) && name.compareTo(cut) <= 0) {
+          await e.delete(recursive: true);
+        }
+      }
+    } catch (_) {}
+  }
+
+  void setTab(String tab) {
+    activeTab = tab;
+    notifyListeners();
+  }
+
+  // ---------------- Offline Models & Speech Pipeline ----------------
+  Future<void> refreshModelsAndStartSpeech() async {
+    modelPaths = await modelManager.resolvePaths();
+    if (modelPaths!.asrReady) {
+      modelError = null;
+      final docDir = await getApplicationDocumentsDirectory();
+      final vpPath = p.join(docDir.path, 'voiceprint.json');
+      try {
+        await _speech.start(
+          paths: modelPaths!,
+          voiceprintPath: vpPath,
+          voiceCheckEnabled: settings.voiceCheckEnabled,
+          audioDir: p.join(docDir.path, 'audio'),
+          keepAudio: settings.keepAudio,
+        );
+        unawaited(pruneAudio(settings));
+      } catch (e) {
+        modelError = '启动语音引擎失败：$e';
+        asrReady = false;
+      }
+    } else {
+      asrReady = false;
+    }
+    notifyListeners();
+  }
+
+  Future<void> downloadOfflineModels() async {
+    if (downloadingModels) return;
+    downloadingModels = true;
+    modelError = null;
+    downloadProgress = const ModelDownloadProgress(
+      stage: '准备连接镜像源…',
+      receivedBytes: 0,
+      totalBytes: 0,
+    );
+    notifyListeners();
+    try {
+      await modelManager.downloadAll(
+        onProgress: (prog) {
+          downloadProgress = prog;
+          notifyListeners();
+        },
+      );
+      await refreshModelsAndStartSpeech();
+    } catch (e) {
+      modelError = '下载失败：$e';
+    } finally {
+      downloadingModels = false;
+      downloadProgress = null;
+      notifyListeners();
+    }
+  }
+
+  // ---------------- BLE Connection ----------------
+  void _scanAndConnect() {
+    linkState = 'scanning';
+    notifyListeners();
+    _scanSub?.cancel();
+    _scanSub = _ble
+        .scanForDevices(withServices: [], scanMode: ScanMode.lowLatency)
+        .listen(
+      (d) {
+        final name = d.name.toLowerCase();
+        final match = d.serviceUuids.contains(_audioService) ||
+            name.startsWith('omi') ||
+            name.startsWith('friend') ||
+            name.startsWith('teletine');
+        if (!match) return;
+        _scanSub?.cancel();
+        deviceName = d.name.isEmpty ? 'Omi' : d.name;
+        _connect(d.id);
+      },
+      onError: (_) => _scheduleReconnect(),
+    );
+  }
+
+  void _connect(String id) {
+    _connSub?.cancel();
+    _connSub = _ble
+        .connectToDevice(id: id, connectionTimeout: const Duration(seconds: 12))
+        .listen(
+      (u) async {
+        if (u.connectionState == DeviceConnectionState.connected) {
+          _connectedId = id;
+          audioConnectionEpoch++;
+          _connectedAt = DateTime.now();
+          sessionSecs = 0;
+          lostPackets = 0;
+          audioPackets = 0;
+          audioBundles = bundledFrames = invalidBundles = 0;
+          _opusBatch.clear();
+          decodedSamples = 0;
+          lastRms = 0.0;
+          _lastAudioSeq = null;
+          _fragBuf.clear();
+          _lastFragIdx = -1;
+          linkState = 'connected';
+          notifyListeners();
+          try {
+            await _ble.requestMtu(deviceId: id, mtu: 247);
+          } catch (_) {}
+          await _subscribeAll(id);
+        } else if (u.connectionState == DeviceConnectionState.disconnected) {
+          _scheduleReconnect();
+        }
+      },
+      onError: (_) => _scheduleReconnect(),
+    );
+  }
+
+  Future<void> setAudioBatch(bool enabled) async {
+    final id = _connectedId;
+    if (id == null) throw StateError('Disconnected');
+    await _ble.writeCharacteristicWithResponse(
+        QualifiedCharacteristic(
+          serviceId: _audioService,
+          characteristicId: _audioFormat,
+          deviceId: id,
+        ),
+        value: [0x54, 0x42, enabled ? 1 : 0],
+      ).timeout(const Duration(seconds: 2));
+  }
+
+  Future<void> _subscribeAll(String id) async {
+    // TB v1 is opt-in. Older firmware exposes a read-only codec characteristic.
+    try {
+      await setAudioBatch(true);
+      debugPrint('TeletineBLE TB1 accepted');
+    } catch (_) {
+      debugPrint('TeletineBLE legacy audio');
+    }
+    if (_connectedId != id) return;
+    _audioSub?.cancel();
+    _audioSub = _ble
+        .subscribeToCharacteristic(QualifiedCharacteristic(
+          serviceId: _audioService,
+          characteristicId: _audioData,
+          deviceId: id,
+        ))
+        .listen(_onAudioPacket, onError: (_) {});
+
+    _buttonSub?.cancel();
+    _buttonSub = _ble
+        .subscribeToCharacteristic(QualifiedCharacteristic(
+          serviceId: _buttonService,
+          characteristicId: _buttonData,
+          deviceId: id,
+        ))
+        .listen((data) {
+          if (data.isEmpty) return;
+          final state = data[0];
+          if (state == 4) {
+            _speech.setPtt(true);
+            HapticFeedback.lightImpact();
+            heard = const HeardBanner(text: '◉ 录音中…', busy: true);
+            notifyListeners();
+          } else if (state == 5) {
+            _speech.setPtt(false);
+          }
+        }, onError: (_) {});
+
+    _imuSub?.cancel();
+    imuActive = false;
+    _imuSub = _ble
+        .subscribeToCharacteristic(QualifiedCharacteristic(
+          serviceId: _imuService,
+          characteristicId: _imuData,
+          deviceId: id,
+        ))
+        .listen(_onImuPacket, onError: (_) {
+          imuActive = false;
+          notifyListeners();
+        });
+
+    _batteryTimer?.cancel();
+    await _readBattery(id);
+    _batteryTimer =
+        Timer.periodic(const Duration(minutes: 5), (_) => _readBattery(id));
+  }
+
+  Future<void> _readBattery(String id) async {
+    try {
+      final v = await _ble.readCharacteristic(QualifiedCharacteristic(
+        serviceId: _batteryService,
+        characteristicId: _batteryLevel,
+        deviceId: id,
+      ));
+      if (v.isNotEmpty) {
+        final pct = v[0].clamp(0, 100);
+        final prev = battery;
+        if (prev != null) {
+          if (pct > prev) {
+            batteryCharging = true;
+          } else if (pct < prev) {
+            batteryCharging = false;
+          }
+        }
+        battery = pct;
+        await db.insertBattery(pct, charging: batteryCharging);
+        batteryHistory = await db.loadBatteryHistory(hours: 48);
+        notifyListeners();
+      }
+    } catch (_) {}
+  }
+
+  void _scheduleReconnect() {
+    _audioSub?.cancel();
+    _buttonSub?.cancel();
+    _imuSub?.cancel();
+    _batteryTimer?.cancel();
+    _connectedId = null;
+    _connectedAt = null;
+    imuActive = false;
+    linkState = 'disconnected';
+    notifyListeners();
+    Future.delayed(const Duration(seconds: 3), () {
+      if (_connectedId == null) _scanAndConnect();
+    });
+  }
+
+  void manualReconnect() {
+    _scanSub?.cancel();
+    _connSub?.cancel();
+    _scheduleReconnect();
+  }
+
+  // ---------------- Audio & IMU Streams ----------------
+  void _onAudioPacket(List<int> data) {
+    if (data.length <= 3) return;
+    final seq = data[0] | (data[1] << 8);
+    final frag = data[2];
+    if (_lastAudioSeq != null) {
+      final expected = (_lastAudioSeq! + 1) & 0xFFFF;
+      if (seq != expected) {
+        final gap = (seq - _lastAudioSeq! - 1) & 0xFFFF;
+        if (gap < 200) lostPackets += gap;
+        // Drop incomplete fragmented frame on packet loss
+        if (_fragBuf.isNotEmpty && frag > 0 && frag != opusBundleMarker) {
+          _fragBuf.clear();
+          _lastFragIdx = -1;
+          _lastAudioSeq = seq;
+          return;
+        }
+      }
+    }
+    _lastAudioSeq = seq;
+    audioPackets++;
+    if (audioPackets == 100 || audioPackets == 500 || audioPackets % 3000 == 0) {
+      debugPrint('TeletineBLE rx=$audioPackets bundles=$audioBundles '
+          'frames=$bundledFrames invalid=$invalidBundles lost=$lostPackets '
+          'decoded=$opusDecodedFrames errors=$opusDecodeErrors pcm=$decodedSamples');
+    }
+    if (frag == opusBundleMarker) {
+      // A complete legacy frame may precede the first bundle.
+      if (_fragBuf.isNotEmpty) _opusBatch.add(_fragBuf.takeBytes());
+      _lastFragIdx = -1;
+      final frames = decodeOpusBundle(data);
+      if (frames == null) {
+        invalidBundles++;
+        return;
+      }
+      audioBundles++;
+      bundledFrames += frames.length;
+      _opusBatch.addAll(frames);
+      return;
+    }
+    final payload = data.sublist(3);
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+
+    // Omi BLE framing: frag == 0 starts a new Opus frame; frag > 0 continues the current frame
+    if (frag == 0) {
+      if (_fragBuf.isNotEmpty) {
+        _opusBatch.add(_fragBuf.takeBytes());
+      }
+      _fragBuf.add(payload);
+      _lastFragIdx = 0;
+      _lastFragMs = nowMs;
+    } else if (_fragBuf.isNotEmpty && frag == _lastFragIdx + 1) {
+      _fragBuf.add(payload);
+      _lastFragIdx = frag;
+      _lastFragMs = nowMs;
+    } else {
+      // Out-of-order orphan fragment
+      _fragBuf.clear();
+      _lastFragIdx = -1;
+    }
+  }
+
+  Future<void> _flushOpusBatch() async {
+    if (_decodingBatch) return;
+    // Flush a complete pending frame if no continuation fragment arrived within 15 ms
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    if (_fragBuf.isNotEmpty && (nowMs - _lastFragMs) >= 15) {
+      _opusBatch.add(_fragBuf.takeBytes());
+      _lastFragIdx = -1;
+    }
+    if (_opusBatch.isEmpty) return;
+    _decodingBatch = true;
+    final batch = List<Uint8List>.from(_opusBatch);
+    _opusBatch.clear();
+    try {
+      final pcm = replayGate.filter(await _opus.decodeBatch(batch));
+      if (pcm.isNotEmpty) {
+        decodedSamples += pcm.length;
+        onLabPcm?.call(pcm);
+        final rms = computeRms(pcm);
+        lastRms = rms;
+        _rmsAccum += rms;
+        _rmsCount++;
+
+        _slideDetector.feedAudio(pcm);
+        _speech.feedPcm16(pcm);
+
+        if (_enrollNeeded > 0 && !replayGate.muted) {
+          _enrollSamples.addAll(pcm);
+          _enrollNeeded -= pcm.length;
+          if (_enrollNeeded <= 0) {
+            _finishVoiceEnroll();
+          }
+        }
+      }
+    } finally {
+      _decodingBatch = false;
+    }
+  }
+
+  void _pushWaveBar() {
+    final val = _rmsCount > 0 ? (_rmsAccum / _rmsCount) : 0.0;
+    _rmsAccum = 0.0;
+    _rmsCount = 0;
+    waveHistory.removeAt(0);
+    waveHistory.add(val);
+    notifyListeners();
+  }
+
+  void _onImuPacket(List<int> raw) {
+    final pkt = parseImuPacket(Uint8List.fromList(raw));
+    if (pkt == null) return;
+    if (!imuActive) {
+      imuActive = true;
+    }
+    final hits = _slideDetector.feedImu(pkt);
+    final live = _slideDetector.live;
+    if (hits.isEmpty) {
+      slideLiveText =
+          '实时六轴：冲击 ${live.jerk.toStringAsFixed(2)}g · 陀螺 ${live.gyro.toStringAsFixed(0)}°/s';
+      return;
+    }
+    for (final h in hits) {
+      final cn =
+          {'slide': '推牌', 'spin': '旋牌', 'slide_quiet': '轻推'}[h.kind] ?? h.kind;
+      slideLiveText =
+          '刚刚识别：$cn（置信 ${(h.conf * 100).round()}% · jerk ${h.jerk}g · gyro ${h.gyro}°/s）';
+      unawaited(_recordSlideHit(h));
+    }
+    notifyListeners();
+  }
+
+  Future<void> _recordSlideHit(SlideHit h) async {
+    await db.insertSlideHit(
+      kind: h.kind,
+      conf: h.conf,
+      jerk: h.jerk,
+      gyro: h.gyro,
+    );
+    slideToday = await db.loadTodaySlideBreakdown();
+    slideDays = await db.loadSlideDays();
+    notifyListeners();
+  }
+
+  // ---------------- Fidget Calibration ----------------
+  void startSlideCalibration(String label) {
+    if (!imuActive) {
+      slideMetaText = '请先连接支持六轴 IMU 的吊坠';
+      notifyListeners();
+      return;
+    }
+    _slideDetector.startCalibration(label, secs: 15.0);
+    slideCalibrating = true;
+    slideCalibCountdown = 15;
+    final hint = label == 'pos' ? '请自然推牌 / 旋牌 10~15 下' : '请敲键盘 / 说话 / 走路（不要推牌）';
+    slideMetaText = '录入中：$hint… 15s';
+    _calibTimer?.cancel();
+    _calibTimer = Timer.periodic(const Duration(seconds: 1), (t) {
+      slideCalibCountdown--;
+      if (slideCalibCountdown > 0) {
+        slideMetaText = '录入中：$hint… ${slideCalibCountdown}s';
+      } else {
+        slideMetaText = '正在训练模型…';
+        t.cancel();
+      }
+      notifyListeners();
+    });
+    notifyListeners();
+  }
+
+  Future<void> _checkSlideCalibration() async {
+    if (!slideCalibrating) return;
+    final res = await _slideDetector.checkCalibrationDone();
+    if (res == null) return;
+    _calibTimer?.cancel();
+    slideCalibrating = false;
+    slideMetaText =
+        '录入完成：捕获 ${res.captured} 条（正 ${res.posTotal} / 负 ${res.negTotal}）';
+    notifyListeners();
+  }
+
+  Future<void> resetSlideModel() async {
+    await _fusionModel.reset();
+    _refreshSlideMetaText();
+    notifyListeners();
+  }
+
+  void _refreshSlideMetaText() {
+    slideMetaText = _fusionModel.active
+        ? '个人模型 ✓（正 ${_fusionModel.posCount} / 负 ${_fusionModel.negCount}）'
+        : '默认物理模型（正 ${_fusionModel.posCount} / 负 ${_fusionModel.negCount}）';
+  }
+
+  // ---------------- Voiceprint Enrollment ----------------
+  void startVoiceEnroll() {
+    if (enrollingVoice) return;
+    if (!speakerModelAvailable) {
+      enrollStatusText = '请先下载 CAM++ 声纹模型';
+      notifyListeners();
+      return;
+    }
+    if (linkState != 'connected') {
+      enrollStatusText = '请先连接吊坠再录入声纹';
+      notifyListeners();
+      return;
+    }
+    enrollingVoice = true;
+    enrollCountdown = 20;
+    _enrollSamples.clear();
+    _enrollNeeded = kSpeechSampleRate * 20;
+    enrollStatusText = '正在录入：对着吊坠自然说话… 20s';
+    _enrollTimer?.cancel();
+    _enrollTimer = Timer.periodic(const Duration(seconds: 1), (t) {
+      enrollCountdown--;
+      if (enrollCountdown > 0) {
+        enrollStatusText = '正在录入：对着吊坠自然说话… ${enrollCountdown}s';
+      } else {
+        t.cancel();
+        if (_enrollSamples.length < kSpeechSampleRate * 3) {
+          enrollingVoice = false;
+          _enrollNeeded = 0;
+          _enrollSamples.clear();
+          enrollStatusText = '录入失败：未收到足够音频（请检查蓝牙音频流）';
+        } else {
+          _finishVoiceEnroll();
+        }
+      }
+      notifyListeners();
+    });
+    notifyListeners();
+  }
+
+  void _finishVoiceEnroll() {
+    _enrollTimer?.cancel();
+    _enrollNeeded = 0;
+    enrollStatusText = '计算声纹…';
+    notifyListeners();
+    _speech.enrollVoiceprint(Int16List.fromList(_enrollSamples));
+    _enrollSamples.clear();
+  }
+
+  // ---------------- Speech Pipeline Events ----------------
+  void _onSpeechEvent(SpeechEvent e) {
+    final d = e.data;
+    switch (e.type) {
+      case 'ready':
+        asrReady = true;
+        speakerModelAvailable = d['speakerAvailable'] as bool? ?? false;
+        voiceEnrolled = d['enrolled'] as bool? ?? false;
+        modelError = null;
+        notifyListeners();
+        break;
+      case 'error':
+        asrReady = false;
+        modelError = d['message'] as String?;
+        notifyListeners();
+        break;
+      case 'enroll':
+        enrollingVoice = false;
+        if (d['ok'] == true) {
+          voiceEnrolled = true;
+          enrollStatusText = '声纹：已录入 ✓（${d['segments']} 段）';
+        } else {
+          enrollStatusText = '录入失败：${d['error'] ?? '未知错误'}';
+        }
+        notifyListeners();
+        break;
+      case 'wake':
+        HapticFeedback.mediumImpact();
+        final preview = d['preview'] as String? ?? '正在听…';
+        heard = HeardBanner(
+          time: d['time'] as String?,
+          text: preview,
+          busy: true,
+        );
+        notifyListeners();
+        unawaited(_showNotification(
+          id: 9001,
+          title: '欧米听到了',
+          body: preview,
+        ));
+        break;
+      case 'transcript':
+        final line = TranscriptLine(
+          day: todayYmd(),
+          time: d['time'] as String? ?? nowHms(),
+          text: d['text'] as String? ?? '',
+          score: (d['score'] as num?)?.toDouble(),
+          me: d['me'] as bool? ?? true,
+          dropReason: d['drop'] as String?,
+          wake: d['wake'] as bool? ?? false,
+          cont: d['cont'] as bool? ?? false,
+          ptt: d['ptt'] as bool? ?? false,
+          secs: (d['secs'] as num?)?.toDouble() ?? 0.0,
+          audioPath: d['audio'] as String?,
+          emotion: d['emotion'] as String?,
+          event: d['event'] as String?,
+        );
+        unawaited(_saveTranscript(line));
+        break;
+      case 'command':
+        final said = d['said'] as String? ?? '';
+        final score = (d['score'] as num?)?.toDouble();
+        final me = d['me'] as bool? ?? true;
+        final ptt = d['ptt'] as bool? ?? false;
+        final ctx = d['context'] as String? ?? '';
+        if (!me) {
+          heard = HeardBanner(
+            time: nowHms().substring(0, 5),
+            text: said,
+            rejected: true,
+            score: score,
+          );
+          notifyListeners();
+          return;
+        }
+        unawaited(_organizeCommand(
+          said: said,
+          score: score,
+          context: ctx,
+          source: ptt ? 'ptt' : 'wake',
+        ));
+        break;
+      case 'passive':
+        if (settings.passiveEnabled) {
+          final txt = d['text'] as String? ?? '';
+          if (txt.length >= 4) {
+            _passiveQueue.add(txt);
+            _passiveContext = d['context'] as String? ?? '';
+          }
+        }
+        break;
+    }
+  }
+
+  Future<void> _saveTranscript(TranscriptLine line) async {
+    final saved = await db.insertTranscript(line);
+    transcripts.add(saved);
+    if (transcripts.length > 300) transcripts.removeAt(0);
+    notifyListeners();
+  }
+
+  Future<void> _organizeCommand({
+    required String said,
+    double? score,
+    String context = '',
+    String source = 'wake',
+  }) async {
+    heard = HeardBanner(
+      time: nowHms().substring(0, 5),
+      text: said,
+      busy: true,
+      score: score,
+    );
+    _llmBusy = true;
+    notifyListeners();
+
+    final item = await organizer.handleCommand(
+      said: said,
+      settings: settings,
+      context: context,
+      source: source,
+    );
+    _llmBusy = false;
+    items = await db.loadItems();
+    freshItemId = item.id;
+    activeTab = item.kind == 'pending' ? 'memo' : item.kind;
+    heard = HeardBanner(
+      time: nowHms().substring(0, 5),
+      text: said,
+      busy: false,
+      score: score,
+    );
+    notifyListeners();
+
+    if (item.kind != 'pending') {
+      final label = kKindLabels[item.kind] ?? '条目';
+      await _showNotification(
+        id: 9001,
+        title: '记好了 · $label',
+        body: item.text,
+      );
+    } else {
+      await _showNotification(
+        id: 9001,
+        title: '已暂存（待整理）',
+        body: item.text,
+      );
+    }
+  }
+
+  /// Manual quick capture right from the app (useful when testing without pendant or jotting a flash note)
+  Future<void> captureManualText(String text) async {
+    final clean = text.trim();
+    if (clean.isEmpty) return;
+    await _organizeCommand(said: clean, source: 'manual');
+  }
+
+  Future<void> _flushPassive() async {
+    if (_passiveQueue.isEmpty || !settings.passiveEnabled || !settings.apiConfigured) {
+      return;
+    }
+    final batch = _passiveQueue.join('\n');
+    final ctx = _passiveContext;
+    _passiveQueue.clear();
+    final created = await organizer.handlePassive(
+      text: batch,
+      settings: settings,
+      context: ctx,
+    );
+    if (created.isNotEmpty) {
+      items = await db.loadItems();
+      freshItemId = created.last.id;
+      notifyListeners();
+      for (final item in created) {
+        await _showNotification(
+          id: 9100 + (item.id % 500),
+          title: '欧米自动记下 · ${kKindLabels[item.kind] ?? ''}',
+          body: item.text,
+        );
+      }
+    }
+  }
+
+  Future<void> flushPending() async {
+    if (_llmBusy || !settings.apiConfigured) return;
+    _llmBusy = true;
+    notifyListeners();
+    try {
+      await organizer.processPending(settings);
+      items = await db.loadItems();
+    } finally {
+      _llmBusy = false;
+      notifyListeners();
+    }
+  }
+
+  // ---------------- Item CRUD ----------------
+  Future<void> toggleItemDone(RingItem task) async {
+    await organizer.toggleDone(task, items);
+    items = await db.loadItems();
+    notifyListeners();
+  }
+
+  Future<void> deleteItem(int id) async {
+    await db.deleteItem(id);
+    items = await db.loadItems();
+    notifyListeners();
+  }
+
+  Future<void> restoreItem(RingItem item) async {
+    await db.restoreItem(item);
+    items = await db.loadItems();
+    notifyListeners();
+  }
+
+  Future<void> editItem(
+    RingItem item, {
+    required String text,
+    required String kind,
+    String? when,
+    String? repeat,
+  }) async {
+    await organizer.editItem(
+      item,
+      text: text,
+      kind: kind,
+      when: when,
+      repeat: repeat,
+    );
+    items = await db.loadItems();
+    freshItemId = item.id;
+    activeTab = kind;
+    notifyListeners();
+  }
+
+  Future<void> _showNotification({
+    required int id,
+    required String title,
+    required String body,
+  }) async {
+    if (!settings.notifyEnabled) return;
+    try {
+      await _notes.show(
+        id: id,
+        title: title,
+        body: body,
+        notificationDetails: const NotificationDetails(
+          android: AndroidNotificationDetails(
+            'otolith_items',
+            '欧米记录通知',
+            icon: 'ic_stat_teletine',
+            largeIcon: DrawableResourceAndroidBitmap('ic_teletine_notification_large'),
+            importance: Importance.high,
+            priority: Priority.high,
+            enableVibration: true,
+          ),
+        ),
+      );
+    } catch (_) {}
+  }
+
+  bool get llmBusy => _llmBusy;
+
+  @override
+  void dispose() {
+    for (final s in [_scanSub, _connSub, _audioSub, _buttonSub, _imuSub, _speechSub]) {
+      s?.cancel();
+    }
+    for (final t in [
+      _tick100ms,
+      _secTimer,
+      _batteryTimer,
+      _passiveTimer,
+      _pendingTimer,
+      _enrollTimer,
+      _calibTimer,
+    ]) {
+      t?.cancel();
+    }
+    _speech.dispose();
+    _opus.release();
+    super.dispose();
+  }
+}

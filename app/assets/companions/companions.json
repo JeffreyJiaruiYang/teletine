@@ -1,0 +1,30 @@
+[
+ {
+  "id": "wheat",
+  "name": "小麦",
+  "skin": "#ffbb28",
+  "shirt": "#195557",
+  "bg": "#daeee8"
+ },
+ {
+  "id": "taro",
+  "name": "芋圆",
+  "skin": "#b3a0ff",
+  "shirt": "#195557",
+  "bg": "#daeee8"
+ },
+ {
+  "id": "blueberry",
+  "name": "蓝莓",
+  "skin": "#80caff",
+  "shirt": "#2d436d",
+  "bg": "#daeee8"
+ },
+ {
+  "id": "bun",
+  "name": "小面包",
+  "skin": "#f47d5b",
+  "shirt": "#383351",
+  "bg": "#daeee8"
+ }
+]

@@ -1,0 +1,262 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter/services.dart' show rootBundle;
+import 'package:http/http.dart' as http;
+import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
+
+import 'playback_denoiser.dart';
+
+class ModelPaths {
+  const ModelPaths({
+    required this.sileroVad,
+    required this.senseVoiceModel,
+    required this.senseVoiceTokens,
+    this.speakerModel,
+    this.denoiserModel,
+    this.audioTagModel,
+    this.audioTagLabels,
+  });
+
+  final String sileroVad;
+  final String senseVoiceModel;
+  final String senseVoiceTokens;
+  final String? speakerModel;
+  final String? denoiserModel;
+  final String? audioTagModel;
+  final String? audioTagLabels;
+
+  bool get asrReady =>
+      File(sileroVad).existsSync() &&
+      File(senseVoiceModel).existsSync() &&
+      File(senseVoiceTokens).existsSync();
+
+  bool get speakerReady =>
+      speakerModel != null && File(speakerModel!).existsSync();
+}
+
+class ModelDownloadProgress {
+  const ModelDownloadProgress({
+    required this.stage,
+    required this.receivedBytes,
+    required this.totalBytes,
+  });
+
+  final String stage;
+  final int receivedBytes;
+  final int totalBytes;
+
+  double? get fraction =>
+      totalBytes > 0 ? (receivedBytes / totalBytes).clamp(0.0, 1.0) : null;
+}
+
+class _ModelSpec {
+  const _ModelSpec({
+    required this.label,
+    required this.relPath,
+    required this.minBytes,
+    required this.urls,
+    this.optional = false,
+  });
+
+  final String label;
+  final String relPath;
+  final int minBytes;
+  final List<String> urls;
+  final bool optional;
+}
+
+/// Manages local offline models for Silero VAD, SenseVoice-Small int8, and CAM++ voiceprint.
+/// Supports both:
+///   1) In-app direct streaming download (China hf-mirror first, HuggingFace/GitHub fallback)
+///   2) Zero-permission USB/ADB push into `<externalFiles>/models/`
+class ModelManager {
+  static const List<_ModelSpec> _specs = [
+    _ModelSpec(
+      label: 'Silero VAD (2 MB)',
+      relPath: 'silero_vad.onnx',
+      minBytes: 500 * 1024,
+      urls: [
+        'https://hf-mirror.com/csukuangfj/sherpa-onnx-vad/resolve/main/silero_vad.onnx',
+        'https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx',
+        'https://huggingface.co/csukuangfj/sherpa-onnx-vad/resolve/main/silero_vad.onnx',
+      ],
+    ),
+    _ModelSpec(
+      label: 'SenseVoice 词表',
+      relPath: 'sense-voice/tokens.txt',
+      minBytes: 50 * 1024,
+      urls: [
+        'https://hf-mirror.com/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2025-09-09/resolve/main/tokens.txt',
+        'https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2025-09-09/resolve/main/tokens.txt',
+      ],
+    ),
+    _ModelSpec(
+      label: 'SenseVoice 离线语音模型 (228 MB)',
+      relPath: 'sense-voice/model.int8.onnx',
+      minBytes: 100 * 1024 * 1024,
+      urls: [
+        'https://hf-mirror.com/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2025-09-09/resolve/main/model.int8.onnx',
+        'https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2025-09-09/resolve/main/model.int8.onnx',
+      ],
+    ),
+    _ModelSpec(
+      label: 'CAM++ 声纹模型 (28 MB)',
+      relPath: 'campplus_zh.onnx',
+      minBytes: 10 * 1024 * 1024,
+      optional: true,
+      urls: [
+        'https://hf-mirror.com/csukuangfj/speaker-embedding-models/resolve/main/3dspeaker_speech_campplus_sv_zh-cn_16k-common.onnx',
+        'https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/3dspeaker_speech_campplus_sv_zh-cn_16k-common.onnx',
+        'https://huggingface.co/csukuangfj/speaker-embedding-models/resolve/main/3dspeaker_speech_campplus_sv_zh-cn_16k-common.onnx',
+      ],
+    ),
+  ];
+
+  Future<Directory> _baseDir() async {
+    // Prefer app-specific external storage on Android so `adb push` works without root or storage permissions
+    final ext = await getExternalStorageDirectory();
+    final root = ext ?? await getApplicationDocumentsDirectory();
+    final dir = Directory(p.join(root.path, 'models'));
+    await dir.create(recursive: true);
+    return dir;
+  }
+
+  Future<String> get modelsDirPath async => (await _baseDir()).path;
+
+  Future<String?> _ensureBundledAsset(
+    String assetPath,
+    String destPath,
+    int minBytes,
+  ) async {
+    try {
+      final dest = File(destPath);
+      if (await dest.exists() && (await dest.length()) >= minBytes) {
+        return dest.path;
+      }
+      final data = await rootBundle.load(assetPath);
+      final bytes = data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
+      await dest.parent.create(recursive: true);
+      final tmp = File('${dest.path}.part');
+      await tmp.writeAsBytes(bytes, flush: true);
+      if (await dest.exists()) await dest.delete();
+      await tmp.rename(dest.path);
+      return dest.path;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<ModelPaths> resolvePaths() async {
+    final dir = await _baseDir();
+    final spk = p.join(dir.path, 'campplus_zh.onnx');
+    final gtcrn = await ensureGtcrnModelFile(dir.path);
+    final cedModel = await _ensureBundledAsset(
+      'assets/models/ced-tiny/model.int8.onnx',
+      p.join(dir.path, 'ced-tiny', 'model.int8.onnx'),
+      2 * 1024 * 1024,
+    );
+    final cedLabels = await _ensureBundledAsset(
+      'assets/models/ced-tiny/class_labels_indices.csv',
+      p.join(dir.path, 'ced-tiny', 'class_labels_indices.csv'),
+      5 * 1024,
+    );
+    return ModelPaths(
+      sileroVad: p.join(dir.path, 'silero_vad.onnx'),
+      senseVoiceModel: p.join(dir.path, 'sense-voice', 'model.int8.onnx'),
+      senseVoiceTokens: p.join(dir.path, 'sense-voice', 'tokens.txt'),
+      speakerModel: File(spk).existsSync() ? spk : null,
+      denoiserModel: gtcrn,
+      audioTagModel: cedModel,
+      audioTagLabels: cedLabels,
+    );
+  }
+
+  Future<ModelPaths> downloadAll({
+    required void Function(ModelDownloadProgress progress) onProgress,
+    bool includeSpeaker = true,
+  }) async {
+    final dir = await _baseDir();
+    for (final spec in _specs) {
+      if (spec.optional && !includeSpeaker) continue;
+      final dest = File(p.join(dir.path, spec.relPath));
+      if (await dest.exists() && (await dest.length()) >= spec.minBytes) {
+        continue;
+      }
+      await dest.parent.create(recursive: true);
+      final tmp = File('${dest.path}.part');
+      Exception? lastErr;
+      var ok = false;
+      for (final url in spec.urls) {
+        try {
+          await _streamDownload(
+            url: url,
+            dest: tmp,
+            minBytes: spec.minBytes,
+            onProgress: (r, t) => onProgress(
+              ModelDownloadProgress(
+                stage: spec.label,
+                receivedBytes: r,
+                totalBytes: t,
+              ),
+            ),
+          );
+          if (await dest.exists()) await dest.delete();
+          await tmp.rename(dest.path);
+          ok = true;
+          break;
+        } catch (e) {
+          lastErr = e is Exception ? e : Exception('$e');
+          if (await tmp.exists()) {
+            try {
+              await tmp.delete();
+            } catch (_) {}
+          }
+        }
+      }
+      if (!ok && !spec.optional) {
+        throw lastErr ?? Exception('下载 ${spec.label} 失败');
+      }
+    }
+    return resolvePaths();
+  }
+
+  Future<void> _streamDownload({
+    required String url,
+    required File dest,
+    required int minBytes,
+    required void Function(int received, int total) onProgress,
+  }) async {
+    final client = http.Client();
+    try {
+      final req = http.Request('GET', Uri.parse(url));
+      final resp = await client.send(req).timeout(const Duration(seconds: 25));
+      if (resp.statusCode != 200) {
+        throw HttpException('HTTP ${resp.statusCode} for $url');
+      }
+      final total = resp.contentLength ?? 0;
+      final sink = dest.openWrite();
+      var received = 0;
+      var lastEmit = 0;
+      try {
+        await for (final chunk in resp.stream) {
+          sink.add(chunk);
+          received += chunk.length;
+          if (received - lastEmit >= 256 * 1024 || received == total) {
+            lastEmit = received;
+            onProgress(received, total);
+          }
+        }
+        await sink.flush();
+      } finally {
+        await sink.close();
+      }
+      if (received < minBytes) {
+        throw Exception('文件过小 ($received bytes)，可能被拦截');
+      }
+    } finally {
+      client.close();
+    }
+  }
+}
