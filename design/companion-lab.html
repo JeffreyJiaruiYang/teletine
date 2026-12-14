@@ -1,0 +1,212 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Teletine · 搭档试衣间（内部预览）</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f6f7f2;color:#193f39;font:14px/1.5 "Microsoft YaHei",sans-serif;--ink:#155c50;--mint:#d7ede4;--grey:#596d66}main{max-width:1280px;margin:auto;padding:22px 3vw 40px}button,input{font:inherit;cursor:pointer}button{color:inherit;background:#e7ece6;border:none;padding:10px 15px;border-radius:24px;font-weight:600}button:hover{filter:brightness(.94)}button.on,.primary{background:var(--ink);color:white}button:disabled{opacity:.45;cursor:default}h1,h2,p{margin:0}h1{font-size:21px;letter-spacing:-.5px}h2{font-size:16px}small,.muted{color:var(--grey);font-size:12px}.row,header,.spread{display:flex;align-items:center;gap:9px;flex-wrap:wrap}header,.spread{justify-content:space-between}header{margin-bottom:20px}.brand{width:38px;height:38px;border-radius:13px;display:grid;place-items:center;background:#ffbe32;transform:rotate(-9deg)}.brand:before{content:"";width:4px;height:13px;border-radius:6px;box-shadow:9px 0 #212331;background:#212331;transform:translateX(-4px) rotate(9deg)}.layout{display:grid;grid-template-columns:minmax(0,1fr) 358px;gap:20px;align-items:start}
+#stage{background:#daeee8;border-radius:28px;position:relative;overflow:hidden;isolation:isolate}.top{padding:16px 20px 0}.top button{background:#ffffffb0;padding:8px 13px}.top .on{background:var(--ink)}.tag{font-weight:700;font-size:13px}
+#views{display:flex;justify-content:center;align-items:center;min-height:320px}figure{margin:0;flex:1;min-width:0;text-align:center}figure+figure{border-left:1px solid #24574926}figure svg{width:100%;max-width:365px;vertical-align:middle;max-height:42vh}figcaption{font-size:12px;color:#45625a;margin-bottom:8px}
+.toolbar{padding:0 20px 16px}.toolbar button{font-size:13px;background:#ffffffad}.toolbar .on{background:var(--ink)}
+#actual{display:flex;gap:7px;align-items:center}#actual svg{width:68px;height:68px}
+.panel{background:white;padding:20px;border-radius:25px}aside{position:sticky;top:12px}.panel .spread button{font-size:12px;padding:7px 11px}.tabs{display:flex;gap:3px;background:#eef2ed;padding:4px;border-radius:24px;margin:18px 0 10px}.tabs button{padding:8px 0;flex:1;background:transparent;font-size:13px}.tabs button.on{background:var(--ink)}
+
+#controls .row{margin-top:10px}#controls button{font-size:13px;padding:8px 14px}.line{margin-top:18px;border-top:1px solid #e1e7e1;padding-top:15px}#saveList{margin-top:10px;display:grid;gap:6px}.saved{display:flex;gap:4px}.saved button:first-child{flex:1;display:flex;align-items:center;gap:10px;padding:2px 10px;border-radius:14px}.saved svg{width:47px}#presets{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-top:12px}.preset{background:#ebf0e9;color:#173d35;padding:4px 2px 12px;border-radius:20px;min-width:0}.preset.selected{outline:2px solid #207765;outline-offset:-2px;background:#dcefe5}.preset svg{display:block;width:100%;margin:auto;max-height:155px}.preset span,.preset small{display:block}#collection{margin-top:21px}#feedback{position:fixed;bottom:22px;left:50%;transform:translateX(-50%);color:white;background:#164e43;border-radius:20px;padding:9px 18px;z-index:5}#feedback:empty{display:none}.plain{background:none;padding:6px;color:var(--ink)}#undo{font-size:18px}.footer{margin-top:14px}
+@media(max-width:860px){.layout{grid-template-columns:minmax(0,1fr) 300px;gap:12px}#presets{grid-template-columns:repeat(2,1fr)}#actual{display:none}.panel{padding:14px}}
+@media(max-width:700px){main{padding:12px}header{margin-bottom:12px}header .muted{display:none}h1{font-size:16px}.brand{width:30px;height:30px}.layout{display:flex;flex-direction:column}.left{display:contents}aside{order:2;position:static;width:100%}#collection{order:3;width:100%;margin:5px 0}#stage{width:100%;position:sticky;top:0;z-index:2}#views{min-height:0}figure svg{height:clamp(125px,25vh,230px)}.toolbar,.top{padding:8px 12px}.toolbar button,.top button,header button{padding:7px 10px;font-size:12px}.toolbar .row,.top .row{gap:4px}.toolbar{gap:4px}#presets{grid-template-columns:repeat(2,1fr)}.tag{font-size:11px}label{margin-top:9px}.tabs{margin:8px 0}.panel{border-radius:18px}.footer{font-size:11px}}
+fieldset{border:0;margin:18px 0;padding:0;min-width:0}legend{padding:0;font-weight:600;margin-bottom:8px}fieldset>div{display:flex;gap:5px}#controls fieldset button{flex:1;padding:11px 0;border-radius:16px;min-width:0}#controls fieldset button.on{background:#ccebe0;color:#134d40;outline:2px solid #237662;outline-offset:-2px}#pick-shape svg{display:block;width:100%;max-height:76px}#controls button:focus-visible{outline:3px solid #cf8034}#controls fieldset button.swatch{background:var(--color);height:44px;border-radius:18px;font-size:18px;color:white;padding:0}
+#controls #pick-bg .swatch,#controls #pick-skin .swatch{color:#212331}
+#controls fieldset button.swatch.on{outline:2px solid #212331;outline-offset:1px}
+#controls fieldset button.swatch:focus-visible{outline:3px dashed #237662;outline-offset:1px}
+@media(max-width:700px){fieldset{margin:12px 0}#pick-shape svg{max-height:53px}}
+</style>
+<main>
+<header><div class="row"><div class="brand"></div><h1>Teletine · 搭档试衣间</h1><span class="muted">内部预览</span></div><div class="row"><button id="export">导出 SVG</button><button class="primary" id="save">收藏这版</button></div></header>
+<div class="layout"><div class="left">
+<div id="stage">
+<div class="spread top"><span id="title" class="tag"></span><div class="row"><button id="pin">固定对照</button><button id="compare">并排看</button></div></div>
+<div id="views"></div>
+<div class="spread toolbar"><div class="row" id="poses"></div><div id="actual"></div><button id="play">▷ 动起来</button></div>
+</div>
+<div id="collection"><div class="spread"><h2>从喜欢的比例开始</h2><button id="shuffle">随机搭配 ↝</button></div><div id="presets"></div>
+<p class="muted footer">选好外形后，在「穿搭」里试试不同的领口和衣角。收藏仅保存在当前浏览器，导出的 SVG 自带参数。</p></div></div>
+<aside class="panel"><div class="spread"><h2>调整造型</h2><div class="row"><button id="undo">撤销</button><button id="reset">重置</button></div></div>
+<div id="tabs" class="tabs"></div><div id="controls"></div>
+<div class="line"><div class="spread"><h2>我的收藏</h2><button id="import">导入 SVG</button><input hidden type="file" id="file" accept=".svg"></div><div id="saveList"></div></div>
+</aside></div></main><div role="status" id="feedback"></div>
+<script>
+const $=id=>document.getElementById(id),ink='#212331'
+const shapes=['方片','小面包','云朵']
+const groups={
+  造型:[
+    ['shape','外形',shapes],
+    ['eye','眼睛',['短短','标准','细长'],[7,11,15]],
+    ['hat','头饰',['无','嫩芽','帽子','耳机']]
+  ],
+  穿搭:[
+    ['top','领口',['高','标准','低'],[94,100,106]],
+    ['r','衣角',['利落','柔和','圆润'],[2,4,6]],
+    ['leg','腿长',['短','标准','长'],[8,11,16]]
+  ],
+  配色:[
+    ['skin','脸部',['芒果','珊瑚','蜜桃','香芋','晴空','青提'],['#ffbb28','#f47d5b','#f58e6f','#b3a0ff','#80caff','#88d5a6']],
+    ['shirt','衣服',['松绿','靛紫','梅子','藏蓝','砖红','可可'],['#195557','#383351','#703d52','#2d436d','#b64439','#694635']],
+    ['bg','背景',['薄荷','奶油','樱粉','雾蓝'],['#daeee8','#faf2dc','#f9e4e4','#e0ecf8']]
+  ]
+}
+const specs=Object.values(groups).flat()
+const base={shape:0,eye:11,hat:0,top:100,r:4,arm:10,leg:11,skin:'#ffbb28',shirt:'#195557',bg:'#daeee8'}
+// Approved snapshot and SVGs: companion-presets/README.md
+const presets=[
+  ['小麦',{}],
+  ['芋圆',{shape:2,hat:3,skin:'#b3a0ff',eye:7,r:7}],
+  ['蓝莓',{shape:0,top:94,hat:2,leg:16,eye:15,skin:'#80caff',shirt:'#2d436d'}],
+  ['小面包',{shape:1,skin:'#f47d5b',shirt:'#383351',top:100,eye:11,r:6,bg:'#daeee8'}],
+].map(([label,v])=>[label,{...base,...v}])
+function clean(raw){
+  const x={...base}
+  for(const [key,,choices,values] of specs){
+    if(typeof values?.[0]==='string'){
+      if(/^#[a-f0-9]{6}$/i.test(raw[key])){
+        const distance=c=>[1,3,5].reduce((sum,i)=>sum+(parseInt(c.slice(i,i+2),16)-parseInt(raw[key].slice(i,i+2),16))**2,0)
+        x[key]=values.reduce((a,b)=>distance(b)<distance(a)?b:a)
+      }
+      continue
+    }
+    if(!Number.isFinite(raw[key]))continue
+    // Preserve the original Taro preset's R7 when restoring saved looks.
+    if(key==='r' && raw.r===7){x.r=7;continue}
+    const options=values??choices.map((_,i)=>i)
+    x[key]=options.reduce((a,b)=>Math.abs(b-raw[key])<Math.abs(a-raw[key])?b:a)
+  }
+  return x
+}
+// Shared fixed silhouettes. The shirt covers the lower body; moving its neckline never bends the face.
+const heads=[
+  'M36 117V63 Q36 50 47 47 L98 33 Q111 30 116 44 L126 71 Q130 81 122 90 V117Z',
+  null, // The bun tapers into the selected collar below.
+  'M36 117V94 C12 85 16 54 43 55 C49 27 85 23 99 46 C137 38 151 79 122 94 V117Z'
+]
+function avatar(p,pose=0,t=0,meta=false){
+const {r,top,shirt,skin}=p,L=36,R=122,B=129
+const path=(d,f=ink)=>'<path fill="'+f+'" d="'+d+'"/>'
+const stroke=(d,v,f=ink)=>'<path d="'+d+'" stroke-width="'+v+'" stroke="'+f+'" fill="none" stroke-linecap="round" stroke-linejoin="round"/>'
+const rect=(x,y,w,h,r,f)=>'<rect x="'+x+'" y="'+y+'" width="'+w+'" height="'+h+'" rx="'+r+'" fill="'+f+'"/>'
+function limb(x,y,u,v,h,k,width,ratio){
+let l=[],rr=[],a,b,d,e
+for(let n=0;n<=22;n++){
+let t=n/22,q=1-t,m=q*q*x+2*q*t*u+t*t*h,j=q*q*y+2*q*t*v+t*t*k
+a=q*(u-x)+t*(h-u);b=q*(v-y)+t*(k-v);d=Math.hypot(a,b)||1;a/=d;b/=d;e=width*.5*(1+(ratio-1)*t*t*(3-2*t))
+l.push([m-b*e,j+a*e]);rr.push([m+b*e,j-a*e])
+}
+let z=4*e/3
+return path('M'+l.join(' L')+' C'+[h-b*e+a*z,k+a*e+b*z,h+b*e+a*z,k-a*e+b*z,...rr.pop()]+' L'+rr.reverse().join(' L')+' Z')
+}
+const jump=pose===2?(t?Math.max(0,Math.sin(t*2))*12:9):0
+let s=''
+for(const j of [-1,1]){
+  const x=80+j*14,y=B+p.leg,dx=x+j*jump*.55
+  s+=limb(x,B-5,x,B+p.leg*.4,dx,y,8.9/1.3,1.3)
+  s+=stroke('M'+dx+' '+y+'h-7.6',8.9)
+  const up=pose===2||pose===1&&j===1
+  const root=j<0?L:R,sy=110
+  s+=limb(root-j*8,sy,root+j*6,sy+(up?-4:2),root+j*(up?14:6),sy+(up?-p.arm-20:p.arm)+Math.sin(t*1.7)*j*2,7,1.2)
+}
+// The cheeks turn inward behind the rounded collar at every height.
+const bun='M79 32 C86 32 91 36 99 44 C117 62 124 '+(top-22)+' 125 '+(top-13)+
+ ' C126 '+(top-4)+' 122 '+(top+2)+' 115 '+(top+8)+' H43 C36 '+(top+2)+' 32 '+(top-4)+' 33 '+(top-13)+
+ ' C34 '+(top-22)+' 41 62 59 44 C67 36 72 32 79 32 Z'
+const face=path(p.shape===1?bun:heads[p.shape],skin)
+const cloth=rect(L,top,R-L,B-top,r,shirt)
+s+=face+cloth
+const eyeY=69
+for(let j of [-1,1]){
+  const x=(p.shape===0?71.5:p.shape===1?71.5:77)+j*10.5
+  s+=t&&Math.cos(t*1.4)<-.986?stroke('M'+(x-4)+' '+eyeY+'h8',3.5):stroke('M'+x+' '+(eyeY-p.eye/2)+'v'+p.eye,6)
+}
+const hatY=[39,35,34][p.shape]
+s+='<g transform="translate(80 '+hatY+') rotate('+((p.shape===0?-6:0)+Math.sin(t)*2)+')">'
+if(p.hat===1)for(const j of [-1,1])s+='<ellipse fill="'+shirt+'" cx="'+j*10+'" cy="-5" rx="14" ry="7" transform="rotate('+(-36*j)+' '+(j*10)+' -5)"/>'
+if(p.hat===2)s+=path('M-20 4V0Q-20 -18 -2 -18H2Q20 -18 20 0Q20 5 16 5Z',shirt)+stroke('M-30 1H16',8,shirt)
+if(p.hat===3){
+  const e=[41,43,46][p.shape],y=70-hatY
+  s+=stroke('M'+[-e,y]+' C'+[-e,-19,e,-19,e,y],5)+stroke('M'+[-e,y-7]+'v14 M'+[e,y-7]+'v14',14,shirt)
+}
+s+='</g>'
+return '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 160">'+(meta?'<metadata>'+JSON.stringify(p)+'</metadata>':'')+'<g transform="translate(0 '+(-jump)+')">'+s+'</g></svg>'
+}
+let p={...base},pin={...base},compare=false,pose=0,tab='造型',playing=false,history=[],saved=[],timer
+const storageKey='teletineLooksSteps'
+try{saved=JSON.parse(localStorage.getItem(storageKey)??localStorage.getItem('teletineLooks')??'[]').map(clean)}catch{}
+function toast(s){$('feedback').textContent=s;clearTimeout(timer);timer=setTimeout(()=>$('feedback').textContent='',2100)}
+function render(t=0){
+const fig=(v,label)=>'<figure>'+avatar(v,pose,t)+(compare?'<figcaption>'+label+' · '+shapes[v.shape]+'</figcaption>':'')+'</figure>'
+$('views').innerHTML=(compare?fig(pin,'已固定'):'')+fig(p,'调整中')
+$('actual').innerHTML=avatar(p,pose,t)+'<small>小尺寸</small>'
+}
+function update(){
+$('stage').style.background=p.bg
+$('title').textContent=shapes[p.shape]+'　·　'+(['高领','标准领','低领'][[94,100,106].indexOf(p.top)])
+$('undo').disabled=!history.length
+$('compare').classList.toggle('on',compare)
+$('compare').textContent=compare?'单独看':'并排看'
+for(let [i,b] of [...$('poses').children].entries())b.classList.toggle('on',i===pose)
+for(let [i,b] of [...$('presets').children].entries())b.classList.toggle('selected',JSON.stringify(p)===JSON.stringify(presets[i][1]))
+render()
+}
+function snap(){if(history.length>99)history.shift();history.push({...p})}
+function set(x){snap();p={...x};controls();update()}
+function button(parent,label,fn,cls=''){
+let b=document.createElement('button');b.textContent=label;b.onclick=fn;b.className=cls;$(parent).appendChild(b);return b}
+function controls(){
+$('controls').innerHTML=''
+for(let b of $('tabs').children)b.classList.toggle('on',b.textContent===tab)
+for(const [key,title,opts,values] of groups[tab]){
+  const field=document.createElement('fieldset')
+  field.innerHTML='<legend>'+title+'</legend><div id="pick-'+key+'"></div>'
+  $('controls').appendChild(field)
+  opts.forEach((label,i)=>{
+    const value=values?.[i]??i
+    const b=button('pick-'+key,label,()=>{set({...p,[key]:value});$('pick-'+key).children[i].focus({preventScroll:true})},p[key]===value?'on':'')
+    b.setAttribute('aria-pressed',String(p[key]===value))
+    if(tab==='配色'){
+      b.classList.add('swatch')
+      b.style.setProperty('--color',value)
+      b.title=label
+      b.setAttribute('aria-label',title+' · '+label)
+      b.textContent=p[key]===value?'✓':''
+    }
+    if(key==='shape')b.innerHTML=avatar({...base,shape:value})+'<span>'+label+'</span>'
+  })
+}
+}
+for(let x of Object.keys(groups))button('tabs',x,()=>{tab=x;controls()})
+;['站立','抬手','跳跃'].forEach((v,i)=>button('poses',v,()=>{pose=i;update()}))
+presets.forEach(([label,v],i)=>{let b=button('presets','',()=>set(v),'preset');b.innerHTML=avatar(v)+'<span>'+label+'</span>'})
+$('reset').onclick=()=>set(base)
+$('undo').onclick=()=>{if(history.length){p=history.pop();controls();update()}}
+$('pin').onclick=()=>{pin={...p};compare=true;update();toast('左边已固定，可以继续改右边')}
+$('compare').onclick=()=>{compare=!compare;update()}
+$('shuffle').onclick=()=>{
+  const x={...presets[Math.floor(Math.random()*presets.length)][1]}
+  for(const [key,,opts,values] of specs){
+    const i=Math.floor(Math.random()*opts.length)
+    x[key]=values?.[i]??i
+  }
+  set(x)
+}
+function tick(t){if(playing){render(t/540);requestAnimationFrame(tick)}}
+$('play').onclick=()=>{playing=!playing;$('play').textContent=playing?'暂停':'▷ 动起来';if(playing)requestAnimationFrame(tick);else update()}
+function showSaved(){
+$('saveList').innerHTML=saved.length?'':'<small>收藏后可随时点回来比较。</small>'
+saved.forEach((v,i)=>{
+$('saveList').insertAdjacentHTML('beforeend','<div id="s'+i+'" class="saved"></div>')
+button('s'+i,'',()=>set(v)).innerHTML=avatar(v)+'方案 '+(i+1)+' · '+shapes[v.shape]
+button('s'+i,'移除',()=>{saved.splice(i,1);persist()},'plain')
+})
+}
+function persist(){showSaved();try{localStorage.setItem(storageKey,JSON.stringify(saved))}catch{toast('仅本次有效，请导出 SVG 留存')}}
+$('save').onclick=()=>{saved.unshift({...p});toast('已收藏');persist()}
+$('export').onclick=()=>{let a=document.createElement('a');a.href=URL.createObjectURL(new Blob([avatar(p,pose,0,true)],{type:'image/svg+xml'}));a.download='Teletine-R'+p.r+'-'+Date.now()+'.svg';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5000)}
+$('import').onclick=()=>$('file').click()
+$('file').onchange=async()=>{try{const src=await $('file').files[0].text();let raw=JSON.parse(src.match(/<metadata>([^<]+)<\/metadata>/)[1]);if(!Number.isFinite(raw.r))throw 0;set(clean(raw));toast('已按当前档位载入')}catch{toast('请选择本页面导出的 SVG')}$('file').value=''}
+controls();showSaved();update()
+</script></html>
