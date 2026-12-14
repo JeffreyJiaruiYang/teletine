@@ -18,9 +18,9 @@ REF = OUT.parent / "reference" / "XIAO-nRF52840 v15.step"
 # ============================================================
 # SHELL & MECHANICAL PARAMETERS (mm)
 # ============================================================
-L, W, H = 43.4, 31.0, 9.6
+L, W, H = 43.4, 31.0, 9.2
 CORNER, ROLL = 5.4, 1.15
-TRAY_BOTTOM = 0.20           # assembled height = H - TRAY_BOTTOM = 9.4 mm (standard 502025 200 mAh battery!)
+TRAY_BOTTOM = 0.20           # assembled height = H - TRAY_BOTTOM = 9.0 mm (standard 502025 200 mAh battery!)
 TRAY_BOTTOM_SKIN = 0.60      # 3 layers of 0.20 mm on tray bottom (+37% magnetic snap for N35; total gap g = 1.00 mm!)
 FLOOR = TRAY_BOTTOM + TRAY_BOTTOM_SKIN + 2.20  # 3.00 mm PCB & battery floor datum (bottom thickness = 2.80 mm)
 PLATE_H = 3.60               # clothing_plate thickness = top lid thickness (3.60 mm symmetric sandwich biscuit!)
@@ -372,9 +372,9 @@ def build_enclosure(length=27, thickness=5, centres=CENTRES, x_centered=True, wi
     port = box(port_bounds.xmin - 0.20, port_bounds.xmax + 0.20, -2.0, 1.42, usb_z0 - 0.001, port_bounds.zmax + 0.20)
     usb_inside = relief(usb, 0.22, 0.22, usb_z0 - 0.10).intersect(box(0, L, 1.10, W, 0, lid_h))
 
-    # 2. Standard 502025 (200 mAh, 27x20x5 mm) battery envelope & rounded cavity (+0.35 mm swelling clearance -> Z=8.35)
+    # 2. Standard 502025 (200 mAh, 27x20x5 mm) battery envelope & tight 5.10 mm cavity (5.0 mm max spec + 0.10 mm play -> Z=8.10)
     cell = box(21.05, 41.05, 2.0, 27.0 + length_gain, FLOOR, FLOOR + thickness)
-    cell_space = box(20.80, 41.30, 1.75, 27.25 + length_gain, FLOOR, FLOOR + thickness + 0.35)
+    cell_space = box(20.80, 41.30, 1.75, 27.25 + length_gain, FLOOR, FLOOR + thickness + 0.10)
     cell_space = (cq.Workplane(obj=cell_space)
                   .edges("|Z").fillet(0.50).edges("<Z").fillet(0.14).edges(">Z").fillet(0.25).val())
 
@@ -407,8 +407,8 @@ def build_enclosure(length=27, thickness=5, centres=CENTRES, x_centered=True, wi
     for i in (25, 33, 52, 53, 54, 55, 59, 76):
         lid = lid.cut(relief(solids[i], 0.23, 0.30, usb_z0 - 0.10))
 
-    # Wire crossing corridor across partition (battery wires route on tray side, keeping 1.25 mm solid lid roof!)
-    flex_top_h = thickness + 0.35  # 5.35 -> Z=8.35 (leaves 1.25 mm = 6 layers ceiling, 0.85 mm under 0.40 mm stamp!)
+    # Wire crossing corridor across partition (leaves 1.10 mm solid lid roof, 0.70 mm under 0.40 mm stamp!)
+    flex_top_h = thickness + 0.10  # 5.10 -> Z=8.10
     channel = (cq.Workplane("XY", origin=(28.75, 10.75, FLOOR))
                .rect(21.5, 10.0).extrude(flex_top_h)
                .edges("|Z").fillet(1.0).edges(">Z").fillet(0.30).val())
@@ -560,9 +560,9 @@ def build_enclosure(length=27, thickness=5, centres=CENTRES, x_centered=True, wi
     plug = box(port_bounds.xmin - 0.19, port_bounds.xmax + 0.19, -1.0, port_bounds.ymin, usb_z0 + 0.01, port_bounds.zmax + 0.19)
     for name in ("lid", "tray"):
         clear(parts[name], plug, "USB plug entry " + name)
-    # Verify battery headroom (0.35 mm swelling clearance above 5.0 mm 502025 cell)
+    # Verify battery headroom (0.10 mm slip clearance above full 5.00 mm 502025 spec)
     top = FLOOR + thickness
-    clear(lid, box(20.95, 38.1, 6.85, 14.65, top, top + 0.34), "battery headroom")
+    clear(lid, box(20.95, 38.1, 6.85, 14.65, top, top + 0.09), "battery headroom")
     # Verify snap engagement
     assert lid.translate((0, 0, 0.32)).intersect(tray).Volume() > 0.02, "snap engagement too weak"
     # Verify Y symmetry (always required so contact-to-contact flip aligns!), plus X symmetry if x_centered
