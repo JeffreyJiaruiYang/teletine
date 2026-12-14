@@ -19,19 +19,19 @@ REF = OUT.parent / "reference" / "XIAO-nRF52840 v15.step"
 # SHELL & MECHANICAL PARAMETERS (mm)
 # ============================================================
 L, W, H = 43.4, 31.0, 9.2
-CORNER, ROLL = 5.4, 1.15
+CORNER, ROLL = 5.4, 1.00
 TRAY_BOTTOM = 0.20           # assembled height = H - TRAY_BOTTOM = 9.0 mm (standard 502025 200 mAh battery!)
 TRAY_BOTTOM_SKIN = 0.60      # 3 layers of 0.20 mm on tray bottom (+37% magnetic snap for N35; total gap g = 1.00 mm!)
-FLOOR = TRAY_BOTTOM + TRAY_BOTTOM_SKIN + 2.20  # 3.00 mm PCB & battery floor datum (bottom thickness = 2.80 mm)
+FLOOR = TRAY_BOTTOM + TRAY_BOTTOM_SKIN + 2.20  # 3.00 mm PCB & battery floor datum (magnets stay at Z=0.80..3.00!)
 PLATE_H = 3.60               # clothing_plate thickness = top lid thickness (3.60 mm symmetric sandwich biscuit!)
 PLATE_BOTTOM_SKIN = 0.40     # 2 layers of 0.20 mm on PEI bed -> smooth slide & easy knife-cut magnet recovery!
 PLATE_MAG_TOP = PLATE_BOTTOM_SKIN + 2.20  # 2.60 mm -> pause here to insert magnets (1.00 mm = 5-layer solid roof!)
 MAG_DIA = 10.3               # Ø10x2 mm magnet pocket diameter
 MAG_KEEPOUT_DIA = 11.5       # solid wall ring preserved around each magnet
 
-PCB_STANDOFF = 0.20          # standoff height above FLOOR
+PCB_STANDOFF = 0.60          # elevated 0.60 mm PCB standoff bumps (bridges cleanly over magnet & gives 2.60 mm flex bay!)
 LID_PCB_PLAY = 0.20          # vertical clearance under lid retention pads
-RELIEF_DEPTH = 2.00          # deep 2.00 mm flex/solder bay below FLOOR (2.20 mm under PCB; leaves 0.80 mm = 4 solid layers!)
+RELIEF_DEPTH = 2.00          # deep 2.00 mm flex/solder bay below FLOOR (2.60 mm under PCB; leaves 0.80 mm = 4 solid layers!)
 BAT_LEN, BAT_THICK = 27.0, 5.0  # Standard 502025 (200 mAh, 27x20x5 mm incl. protection board; use 1 mm foam for thinner cells)
 
 # ============================================================
@@ -497,7 +497,10 @@ def build_enclosure(length=27, thickness=5, centres=CENTRES, x_centered=True, wi
 
     tip_z = sw_b.zmax + 0.09
     tip = cq.Workplane(obj=disk(rx, ry, 1.80, tip_z, flange_bot + 0.07)).edges("<Z").chamfer(0.10).val()
-    guide = cq.Workplane(obj=disk(rx, ry, 2.62, flange_top - 0.20, lid_h + 0.35)).edges(">Z").fillet(0.32).val()
+    # Keep visible button cap 100% round above USB; add hidden D-flat (X >= 16.15) below usb_clear_z so elevated USB clears at full 0.35 mm press
+    usb_clear_z = port_bounds.zmax + 0.42
+    guide_raw = cq.Workplane(obj=disk(rx, ry, 2.62, flange_top - 0.20, lid_h + 0.35)).edges(">Z").fillet(0.32).val()
+    guide = guide_raw.cut(box(0, 16.15, 0, W, 0, usb_clear_z))
     key = flange(3.92, flange_bot, flange_top - 0.10).fuse(tip, guide).clean()
 
     # Underside pry recess at right end
@@ -610,7 +613,7 @@ def write_docs(folder, length, thickness, centres, x_centered, version_label, ex
 3. **磁铁薄皮强吸方案（总隔距 `1.00 mm`，N35 吸力提升 +37%）**：
    - **主壳底面蒙皮减薄至 `0.60 mm`**（3 层 `0.20 mm` PLA，不透印且吸力大幅增强；磁铁从内部放入用薄胶带固定，撕胶带即可随时无损回收）。
    - **衣服端背片底面蒙皮 `0.40 mm`**（仅 2 层 PLA，紧贴 PEI 打印平整耐磨；回收磁铁时用美工刀从底面轻轻划开即可无损取出）；**顶面保留 `1.00 mm`（5 层）封顶**（压纹处仍留 `0.60 mm` = 3 层）。
-4. **磁铁周 `2.00 mm` 深排线仓**：主板与电池下方排线避让槽拓宽并挖深至 **`2.00 mm`**（主板底面总净空 **`2.20 mm`**，轻松容纳高出约 2 mm 的电池红黑排线与胶带，底壁仍留 `0.80 mm` = 4 层实心 PLA）。
+4. **架空主板（`0.60 mm` 凸点垫高）+ 磁铁周 `2.00 mm` 深排线仓**：4 颗主板垫高凸点升至 **`0.60 mm`**（磁铁原地不动、顶壳内部同步多挖让位），主板在磁铁上方即有 `0.60 mm` 架空隙，排线区总净空达 **`2.60 mm`**，彻底消除红黑排线与黑胶带顶起（槽底仍留 `0.80 mm` = 4 层实心 PLA）。
 5. **对称鱼骨夹心饼干**：顶盖与衣服背片严格等厚（`3.60 mm`），均采用 52 波连续柔和饼干压边与内凹 0.40 mm 耳石鱼骨印框花纹；中间底壳保持 100% 光滑素面夹心层。推荐**白色打顶盖+衣服背片、橙色打中间底壳+按键**（切达芝士夹心苏打饼干配色）。
 
 ## 3D 打印建议（PLA / 0.4 mm 喷嘴）
