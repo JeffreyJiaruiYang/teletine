@@ -24,6 +24,7 @@ import slide_sound
 HERE = Path(__file__).resolve().parent
 clients = set()
 on_enroll = None
+on_upload = None          # client.py 设置：手机上传的音频块 (名字, 内容) -> 是否新收到
 llm = {"url": "http://localhost:1234/v1", "model": "qwen/qwen3-vl-4b"}   # client.py 启动时按参数覆盖          # client.py 设置：开始录入声纹的协程
 on_slide_calib = None     # client.py 设置：推牌六轴+声音校准回调(action, secs)
 last_status = {}
@@ -98,6 +99,22 @@ async def slide_calibrate(request):
     return web.json_response(res)
 
 
+async def upload(request):
+    """手机 App 上传先存后传的音频块（upload.py 里的 TLN1 格式）。?name= 是块的唯一名字，重传会被忽略。
+    手机在局域网 / Tailscale 里访问，所以这个接口不限本机 Origin；只认 TLN1 格式。"""
+    import re
+    name = request.query.get("name", "")
+    if not re.fullmatch(r"[A-Za-z0-9_.-]{6,80}", name):
+        return web.json_response({"error": "name 不对"}, status=400)
+    if on_upload is None:
+        return web.json_response({"error": "转写没开"}, status=503)
+    try:
+        new = on_upload(name, await request.read())
+    except ValueError as e:
+        return web.json_response({"error": str(e)}, status=400)
+    return web.json_response({"ok": True, "new": new})
+
+
 async def day_view(request):
     import days
     return web.json_response(days.day(request.match_info["date"]))
@@ -151,8 +168,36 @@ async def enroll(request):
     return web.json_response({"ok": True})
 
 
-async def start(port=8765):
-    app = web.Application()
+def phone_token():
+    """局域网访问口令：第一次用时随机生成，存在 data/phone_token.txt；手机 App 设置里填它。"""
+    import secrets
+    f = HERE / "data" / "phone_token.txt"
+    if not f.exists():
+        f.parent.mkdir(exist_ok=True)
+        f.write_text(secrets.token_urlsafe(18), encoding="utf-8")
+    return f.read_text(encoding="utf-8").strip()
+
+
+def lan_guard(token):
+    """本机访问照常；局域网来的请求必须带口令（请求头 X-Teletine-Token、?token= 或 cookie），
+    带对了顺手写个 cookie，手机 WebView 之后的请求就不用每次带。"""
+    @web.middleware
+    async def guard(request, handler):
+        if request.remote in ("127.0.0.1", "::1"):
+            return await handler(request)
+        got = (request.headers.get("X-Teletine-Token") or request.query.get("token")
+               or request.cookies.get("teletine_token"))
+        if got != token:
+            return web.Response(status=401, text="need token")
+        resp = await handler(request)
+        if request.cookies.get("teletine_token") != token:
+            resp.set_cookie("teletine_token", token, httponly=True, samesite="Strict", max_age=3600 * 24 * 365)
+        return resp
+    return guard
+
+
+async def start(port=8765, lan=False):
+    app = web.Application(middlewares=[lan_guard(phone_token())] if lan else [], client_max_size=32 * 1024 * 1024)
     app.router.add_get("/", lambda r: web.FileResponse(HERE / "index.html"))
     app.router.add_get("/ws", ws_handler)
     app.router.add_get("/api/recs", recs)
@@ -161,6 +206,7 @@ async def start(port=8765):
     app.router.add_get("/api/slide/status", slide_status)
     app.router.add_post("/api/slide/calibrate", slide_calibrate)
     app.router.add_get("/api/transcripts", transcripts)
+    app.router.add_post("/api/upload", upload)
     app.router.add_get(r"/api/day/{date:\d{4}-\d{2}-\d{2}}", day_view)
     app.router.add_post(r"/api/day/{date:\d{4}-\d{2}-\d{2}}/summarize", day_summarize)
     app.router.add_post("/api/enroll", enroll)
@@ -171,5 +217,9 @@ async def start(port=8765):
     app.router.add_static("/static/", HERE / "static")
     runner = web.AppRunner(app)
     await runner.setup()
-    await web.TCPSite(runner, "127.0.0.1", port).start()
+    await web.TCPSite(runner, "0.0.0.0" if lan else "127.0.0.1", port).start()
     print(f"[网页] http://localhost:{port}")
+    if lan:
+        import socket
+        ip = socket.gethostbyname(socket.gethostname())
+        print(f"[网页] 局域网已开放：手机 App 填 http://{ip}:{port}  口令 {phone_token()}（在 data/phone_token.txt）")

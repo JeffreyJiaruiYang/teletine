@@ -89,6 +89,7 @@ class Transcriber(threading.Thread):
         self.seg = audio_front.Segmenter()
         self.tagger = audio_front.Tagger()                        # 转写前判断是不是人在说话
         self.not_speech = audio_front.not_speech
+        self.lock = threading.Lock()                              # 和上传处理共用模型时错开
         self.q = queue.Queue()
         self.pause_frames = int(pause_s * 10)
         self.cmd_quiet_s, self.cmd_max_s = cmd_quiet_s, cmd_max_s
@@ -168,7 +169,8 @@ class Transcriber(threading.Thread):
         """按住说话：按键本身就说明是你主动要记，不用唤醒词，也不比对声纹。"""
         if self.cmd:
             self.close_cmd()
-        text = self.asr.text(audio, wake_hint=False)
+        with self.lock:
+            text = self.asr.text(audio, wake_hint=False)
         stamp = dt.datetime.now().strftime("%H:%M:%S")
         print(f"{stamp} ◉ {text or '（没听清）'}  （按键 {len(audio) / RATE:.1f} 秒）")
         if self.on_transcript:
@@ -198,7 +200,8 @@ class Transcriber(threading.Thread):
                                  or self.audio_t - self.cmd["start"] >= self.cmd_max_s):
                     self.close_cmd()
                 continue
-            tag = self.tagger(audio)
+            with self.lock:
+                tag = self.tagger(audio)
             why = self.not_speech(tag)
             if why:                                          # 音乐、视频、杂音：不交给转写，只在网页上记一笔
                 stamp = dt.datetime.now().strftime("%H:%M:%S")
@@ -207,11 +210,13 @@ class Transcriber(threading.Thread):
                     self.on_transcript({"time": stamp, "text": f"（{why}）", "score": None, "me": False,
                                         "drop": why, "wake": False, "secs": round(len(audio) / RATE, 1)})
                 continue
-            text = self.asr.text(audio, wake_hint=True)
+            with self.lock:
+                text = self.asr.text(audio, wake_hint=True)
             if not text:
                 continue
             stamp = dt.datetime.now().strftime("%H:%M:%S")
-            score, me = self.check(audio)
+            with self.lock:
+                score, me = self.check(audio)
             said = after_wake(text)
             drop = None                                      # 丢掉的原因（网页上显示，方便你审查）
             if HALLU.search(text):
@@ -405,7 +410,7 @@ async def main(args):
     web.llm.update(url=args.llm_url, model=args.llm_model)
     if args.keep_transcripts_days:
         print(f"[转写] 保留期 {args.keep_transcripts_days} 天，清掉了 {days.prune(args.keep_transcripts_days)} 天更早的原文")
-    await web.start(args.port)
+    await web.start(args.port, lan=args.lan)
     push = web.broadcast
 
     async def handle_slide_calib(action, secs):
@@ -438,10 +443,10 @@ async def main(args):
             await push({"type": "status", "voice": "off"})
 
         # ---- 所有转写：存档 + 推到网页，方便你审查 ----
-        def save_transcript(t):
+        def save_transcript(t, day=None):
             if args.no_save_others and not t.get("me", True):
                 return                                   # 用户选择不存别人说的话
-            f = HERE / "data" / "transcripts" / f"{dt.date.today()}.jsonl"
+            f = HERE / "data" / "transcripts" / f"{day or dt.date.today()}.jsonl"
             f.parent.mkdir(parents=True, exist_ok=True)
             with f.open("a", encoding="utf-8") as fh:
                 fh.write(json.dumps(t, ensure_ascii=False) + "\n")
@@ -500,6 +505,24 @@ async def main(args):
         web.on_enroll = enroll
         asr.on_command = lambda said, score, ok, ctx: asyncio.run_coroutine_threadsafe(command(said, score, ok, ctx), loop)
         asr.start()
+
+        # ---- 手机先存后传的音频（upload.py）：按原始时间走同样的流程 ----
+        import upload
+
+        async def upload_command(said, at):
+            item = await organizer.handle(said, args.llm_url, args.llm_model, at=at)
+            await push({"type": "item", "item": item})
+
+        async def upload_passive(text, at):
+            if args.no_passive:
+                return
+            for item in await organizer.handle_passive(text, args.llm_url, args.llm_model, at):
+                await push({"type": "item", "item": item})
+
+        uploads = upload.Uploads(asr.asr, asr.tagger, asr.not_speech, asr.speaker, asr.lock, loop, push,
+                                 upload_command, upload_passive, save_transcript)
+        uploads.start()
+        web.on_upload = uploads.add
     import organizer as org
 
     async def llm_keeper():
@@ -548,6 +571,7 @@ if __name__ == "__main__":
     ap.add_argument("--voice-threshold", type=float, default=0.45, help="声纹相似度阈值，越大越严")
     ap.add_argument("--llm-url", default="http://localhost:1234/v1", help="LM Studio 本地服务地址")
     ap.add_argument("--llm-model", default="qwen/qwen3-vl-4b", help="LM Studio 里的模型名")
+    ap.add_argument("--lan", action="store_true", help="对局域网开放（给手机 App 用），局域网请求要带 data/phone_token.txt 里的口令")
     ap.add_argument("--keep-transcripts-days", type=int, default=0,
                     help="转写原文保留几天（默认 0 = 永久保留；摘要和「今天」不删）")
     ap.add_argument("--no-save-others", action="store_true", help="声纹判断不是你说的话不存原文")

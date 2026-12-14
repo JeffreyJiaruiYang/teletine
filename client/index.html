@@ -114,6 +114,9 @@
   .it.log { grid-template-columns: 42px 1fr 18px; }
   .ok { color: var(--accent); }
   .it.said { grid-template-columns: 58px 1fr; }
+  .trbar { display: flex; gap: 16px; align-items: center; padding: 8px 4px; font-size: 13px; opacity: .85; }
+  .trbar span { margin-left: auto; opacity: .6; }
+  .trbar input { accent-color: #8b5cf6; }
   .it.other span { color: var(--muted); }
   .it .why { font: 10px var(--type); color: var(--muted); margin-left: 6px; }
   .auto { font: 10px var(--type); color: var(--muted); margin-left: 6px; }
@@ -285,7 +288,17 @@ function render() {
     renderCal();
   } else if (tab === 'said') {
     // 全部转写，最新的在上：★ 唤醒词指令，· 你说的，灰色 = 声纹判断不是你
-    for (const t of [...said].reverse()) {
+    // 两个开关（记在浏览器里）：省流 = 去掉丢弃的杂音、语气词和太短的碎句；只看自己 = 去掉声纹判断不是你的
+    const lite = localStorage.trLite === '1', mine = localStorage.trMine === '1';
+    const meaningful = t => !t.drop && t.text.replace(/[\s，。！？、,.!?…~嗯啊哦呃额哈呀吧呢嘛唉诶欸]/g, '').length >= 3;
+    const shown = said.filter(t => (!lite || meaningful(t)) && (!mine || (t.me && !t.drop)));
+    $('list').insertAdjacentHTML('beforeend', `<div class="trbar">
+      <label><input type="checkbox" id="trLite" ${lite ? 'checked' : ''}> 省流版</label>
+      <label><input type="checkbox" id="trMine" ${mine ? 'checked' : ''}> 只看自己</label>
+      <span>${shown.length} / ${said.length} 句</span></div>`);
+    $('trLite').onchange = e => { localStorage.trLite = e.target.checked ? '1' : '0'; render(); };
+    $('trMine').onchange = e => { localStorage.trMine = e.target.checked ? '1' : '0'; render(); };
+    for (const t of [...shown].reverse()) {
       const d = document.createElement('div');
       d.className = 'it said' + (t.me && !t.drop ? '' : ' other');
       const why = t.drop ? `⊘ ${t.drop}，已丢弃` : t.ptt ? `◉ 按键 ${t.secs}s` : t.wake ? '★ 指令' : t.cont ? '+ 接上指令' : t.me ? '' : '不是你';

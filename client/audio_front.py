@@ -125,6 +125,9 @@ class Segmenter:
         self.pre = deque(maxlen=int(preroll * R / self.WIN))
         self.buf = np.zeros(0, np.float32)
         self.cur, self.speech_n, self.quiet = None, 0, 0
+        self.win_idx = 0                 # 已经处理过的 512 样本窗个数
+        self.cur_start = 0               # 当前这句从第几个样本开始（批量处理上传的音频时用来算原始时间）
+        self.starts = []                 # feed() 返回的每一句的起始样本，顺序和返回值一致
 
     def feed(self, frame_i16):
         """返回这一帧里收尾的句子列表（通常是空的）。"""
@@ -134,8 +137,10 @@ class Segmenter:
         while len(self.buf) >= self.WIN:
             w, self.buf = self.buf[:self.WIN], self.buf[self.WIN:]
             p = self.vad.prob(w)
+            self.win_idx += 1
             if self.cur is None:
                 if p >= self.thr:
+                    self.cur_start = (self.win_idx - 1 - len(self.pre)) * self.WIN
                     self.cur, self.speech_n, self.quiet = list(self.pre) + [w], 1, 0
                 else:
                     self.pre.append(w)
@@ -150,6 +155,7 @@ class Segmenter:
                 if self.speech_n >= self.min_n:
                     seg = np.concatenate(self.cur[:len(self.cur) - self.quiet + 3])   # 尾巴留约 0.1 秒
                     out.append((np.clip(seg, -1, 1) * 32767).astype(np.int16))
+                    self.starts.append(self.cur_start)
                 self.cur, self.quiet = None, 0
                 self.pre.clear()
         return out
