@@ -8,6 +8,7 @@ enable_language(C ASM)
 target_sources(app PRIVATE
     src/main.c
     src/transport.c
+    src/teletine_sec.c
     src/mic.c
     src/led.c
     src/codec.c

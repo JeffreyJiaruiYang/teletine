@@ -91,3 +91,9 @@
     status = "disabled";
 };
 
+/* Reserve last 4 KB page (0xF3000..0xF4000) exclusively for Soft-Off state in main.c,
+ * so Zephyr NVS (BLE bond storage) in storage_partition (0xEC000..0xF3000) never collides! */
+&storage_partition {
+    reg = <0x000ec000 0x00007000>;
+};
+

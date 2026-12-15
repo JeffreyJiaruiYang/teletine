@@ -1,4 +1,5 @@
 #include "speaker.h"
+#include "teletine_sec.h"
 
 #include <math.h>
 #include <zephyr/bluetooth/gatt.h>
@@ -66,11 +67,11 @@ static struct bt_gatt_attr speaker_service_attr[] = {
     BT_GATT_PRIMARY_SERVICE(&speaker_uuid),
     BT_GATT_CHARACTERISTIC(&speaker_haptic_uuid.uuid,
                            BT_GATT_CHRC_WRITE | BT_GATT_CHRC_NOTIFY,
-                           BT_GATT_PERM_WRITE,
+                           TELETINE_PERM_WRITE,
                            NULL,
                            speaker_haptic_handler,
                            NULL),
-    BT_GATT_CCC(speaker_ccc_config_changed_handler, BT_GATT_PERM_READ | BT_GATT_PERM_WRITE),
+    BT_GATT_CCC(speaker_ccc_config_changed_handler, TELETINE_PERM_READ | TELETINE_PERM_WRITE),
 };
 static struct bt_gatt_service speaker_service = BT_GATT_SERVICE(speaker_service_attr);
 

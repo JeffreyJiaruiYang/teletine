@@ -22,6 +22,7 @@
 #include "sdcard.h"
 #include "speaker.h"
 #include "storage.h"
+#include "teletine_sec.h"
 // #include "friend.h"
 LOG_MODULE_REGISTER(transport, CONFIG_LOG_DEFAULT_LEVEL);
 
@@ -106,25 +107,25 @@ static struct bt_gatt_attr audio_service_attr[] = {
     BT_GATT_PRIMARY_SERVICE(&audio_service_uuid),
     BT_GATT_CHARACTERISTIC(&audio_characteristic_data_uuid.uuid,
                            BT_GATT_CHRC_READ | BT_GATT_CHRC_NOTIFY,
-                           BT_GATT_PERM_READ,
+                           TELETINE_PERM_READ,
                            audio_data_read_characteristic,
                            NULL,
                            NULL),
-    BT_GATT_CCC(audio_ccc_config_changed_handler, BT_GATT_PERM_READ | BT_GATT_PERM_WRITE),
+    BT_GATT_CCC(audio_ccc_config_changed_handler, TELETINE_PERM_READ | TELETINE_PERM_WRITE),
     BT_GATT_CHARACTERISTIC(&audio_characteristic_format_uuid.uuid,
                            BT_GATT_CHRC_READ | BT_GATT_CHRC_WRITE,
-                           BT_GATT_PERM_READ | BT_GATT_PERM_WRITE,
+                           TELETINE_PERM_READ | TELETINE_PERM_WRITE,
                            audio_codec_read_characteristic,
                            audio_batch_write,
                            NULL),
 #ifdef CONFIG_OMI_ENABLE_SPEAKER
     BT_GATT_CHARACTERISTIC(&audio_characteristic_speaker_uuid.uuid,
                            BT_GATT_CHRC_WRITE | BT_GATT_CHRC_NOTIFY,
-                           BT_GATT_PERM_WRITE,
+                           TELETINE_PERM_WRITE,
                            NULL,
                            audio_data_write_handler,
                            NULL),
-    BT_GATT_CCC(audio_ccc_config_changed_handler, BT_GATT_PERM_READ | BT_GATT_PERM_WRITE), //
+    BT_GATT_CCC(audio_ccc_config_changed_handler, TELETINE_PERM_READ | TELETINE_PERM_WRITE), //
 #endif
 
 };
@@ -143,11 +144,11 @@ static struct bt_gatt_attr dfu_service_attr[] = {
     BT_GATT_PRIMARY_SERVICE(&dfu_service_uuid),
     BT_GATT_CHARACTERISTIC(&dfu_control_point_uuid.uuid,
                            BT_GATT_CHRC_WRITE | BT_GATT_CHRC_NOTIFY,
-                           BT_GATT_PERM_WRITE,
+                           TELETINE_PERM_WRITE,
                            NULL,
                            dfu_control_point_write_handler,
                            NULL),
-    BT_GATT_CCC(dfu_ccc_config_changed_handler, BT_GATT_PERM_READ | BT_GATT_PERM_WRITE),
+    BT_GATT_CCC(dfu_ccc_config_changed_handler, TELETINE_PERM_READ | TELETINE_PERM_WRITE),
 };
 
 static struct bt_gatt_service dfu_service = BT_GATT_SERVICE(dfu_service_attr);
@@ -196,11 +197,11 @@ static struct bt_gatt_attr accel_service_attr[] = {
     BT_GATT_PRIMARY_SERVICE(&accel_uuid),
     BT_GATT_CHARACTERISTIC(&accel_uuid_x.uuid,
                            BT_GATT_CHRC_READ | BT_GATT_CHRC_NOTIFY,
-                           BT_GATT_PERM_READ,
+                           TELETINE_PERM_READ,
                            accel_data_read_characteristic,
                            NULL,
                            NULL),
-    BT_GATT_CCC(accel_ccc_config_changed_handler, BT_GATT_PERM_READ | BT_GATT_PERM_WRITE),
+    BT_GATT_CCC(accel_ccc_config_changed_handler, TELETINE_PERM_READ | TELETINE_PERM_WRITE),
 };
 static struct bt_gatt_service accel_service = BT_GATT_SERVICE(accel_service_attr);
 
@@ -280,7 +281,9 @@ static void imu_sampler_thread(void *p1, void *p2, void *p3)
         if (ok && accel_subscribed && is_connected && current_connection != NULL) {
             struct bt_conn *conn = bt_conn_ref(current_connection);
             if (conn) {
-                (void)bt_gatt_notify(conn, &accel_service.attrs[1], &pkt, sizeof(pkt));
+                if (teletine_sec_link_secure(conn)) {
+                    (void)bt_gatt_notify(conn, &accel_service.attrs[1], &pkt, sizeof(pkt));
+                }
                 bt_conn_unref(conn);
             }
         }
@@ -868,7 +871,7 @@ void pusher(void)
             bool valid = true;
             if (current_mtu < MINIMAL_PACKET_SIZE) {
                 valid = false;
-            } else if (!conn) {
+            } else if (!conn || !teletine_sec_link_secure(conn)) {
                 valid = false;
             } else {
                 valid = bt_gatt_is_subscribed(conn, &audio_service.attrs[1], BT_GATT_CCC_NOTIFY);
@@ -953,7 +956,8 @@ int bt_off()
 int bt_on()
 {
     int err = bt_enable(NULL);
-    bt_le_adv_start(BT_LE_ADV_CONN, bt_ad, ARRAY_SIZE(bt_ad), bt_sd, ARRAY_SIZE(bt_sd));
+    teletine_sec_after_bt_enable();
+    teletine_sec_adv_start();
     bt_gatt_service_register(&storage_service);
     sd_on();
     mic_on();
@@ -978,6 +982,8 @@ int transport_start()
     }
     LOG_INF("Transport bluetooth initialized");
 
+    teletine_sec_after_bt_enable();
+
     //  Enable button
 #ifdef CONFIG_OMI_ENABLE_BUTTON
     register_button_service();
@@ -995,7 +1001,7 @@ int transport_start()
 #ifdef CONFIG_OMI_ENABLE_ACCELEROMETER
     bt_gatt_service_register(&accel_service);
 #endif
-    err = bt_le_adv_start(BT_LE_ADV_CONN, bt_ad, ARRAY_SIZE(bt_ad), bt_sd, ARRAY_SIZE(bt_sd));
+    err = teletine_sec_adv_start();
     if (err) {
         LOG_ERR("Transport advertising failed to start (err %d)", err);
         return err;

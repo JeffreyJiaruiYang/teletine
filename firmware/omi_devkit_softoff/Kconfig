@@ -55,4 +55,12 @@ config OMI_ENABLE_HAPTIC
         "Enable the haptic support."
     default n
 
+config TELETINE_BLE_SECURITY
+    bool "Enable BLE LE Secure Connections encryption & single-owner binding"
+    help
+        "Require encrypted BLE links (Just Works SC) for audio/IMU/DFU/button GATT
+        characteristics, bind to the first paired phone, and expose the Yuyin-compatible
+        control/unbind service (5975796E)."
+    default n
+
 endmenu
