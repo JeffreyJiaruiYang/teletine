@@ -27,6 +27,8 @@ on_enroll = None
 on_upload = None          # client.py 设置：手机上传的音频块 (名字, 内容) -> 是否新收到
 llm = {"url": "http://localhost:1234/v1", "model": "qwen/qwen3-vl-4b"}   # client.py 启动时按参数覆盖          # client.py 设置：开始录入声纹的协程
 on_slide_calib = None     # client.py 设置：推牌六轴+声音校准回调(action, secs)
+on_unbind = None          # client.py 设置：解除 BLE 加密绑定回调
+on_reconnect = None       # client.py 设置：解绑后重新扫描连接回调
 last_status = {}
 
 
@@ -168,6 +170,23 @@ async def enroll(request):
     return web.json_response({"ok": True})
 
 
+async def ble_unbind(request):
+    if request.headers.get("Origin") not in (None, f"http://{request.host}"):
+        return web.Response(status=403)
+    if on_unbind is None:
+        return web.json_response({"error": "客户端未就绪"}, status=503)
+    res = await on_unbind()
+    return web.json_response(res, status=200 if res.get("ok") else 400)
+
+
+async def ble_reconnect(request):
+    if request.headers.get("Origin") not in (None, f"http://{request.host}"):
+        return web.Response(status=403)
+    if on_reconnect is None:
+        return web.json_response({"error": "客户端未就绪"}, status=503)
+    return web.json_response(await on_reconnect())
+
+
 def phone_token():
     """局域网访问口令：第一次用时随机生成，存在 data/phone_token.txt；手机 App 设置里填它。"""
     import secrets
@@ -210,6 +229,8 @@ async def start(port=8765, lan=False):
     app.router.add_get(r"/api/day/{date:\d{4}-\d{2}-\d{2}}", day_view)
     app.router.add_post(r"/api/day/{date:\d{4}-\d{2}-\d{2}}/summarize", day_summarize)
     app.router.add_post("/api/enroll", enroll)
+    app.router.add_post("/api/ble/unbind", ble_unbind)
+    app.router.add_post("/api/ble/reconnect", ble_reconnect)
     app.router.add_post(r"/api/items/{id:\d+}/{act:done|delete}", item_action)
     app.router.add_post(r"/api/items/{id:\d+}/edit", item_edit)
     (HERE / "recordings").mkdir(exist_ok=True)

@@ -141,7 +141,7 @@
 <div class="card">
   <header><h1>Every day leaves a ring.</h1><span class="state" id="state">连接中…</span></header>
   <canvas id="wave"></canvas>
-  <div class="meta"><span id="dur">00:00:00</span><span id="bat">— %</span><span id="imu">IMU —</span><span id="lost">lost 0</span><span id="llm">qwen —</span></div>
+  <div class="meta"><span id="dur">00:00:00</span><span id="bat">— %</span><span id="sec" style="display:none">🔒 加密</span><span id="imu">IMU —</span><span id="lost">lost 0</span><span id="llm">qwen —</span><button id="unbind" style="display:none;margin-left:auto;background:none;border:1px solid var(--line);border-radius:4px;padding:2px 8px;font:11px var(--type);color:var(--muted);cursor:pointer">解除绑定</button><button id="rescan" style="display:none;margin-left:auto;background:none;border:1px solid var(--accent);border-radius:4px;padding:2px 8px;font:11px var(--type);color:var(--accent);cursor:pointer">重新扫描</button></div>
   <div class="heard" id="heard">按住按键说话，或者说「欧米欧米」</div>
   <div class="tabs">
     <button data-k="task" class="on">任务 <span></span></button>
@@ -210,7 +210,7 @@ requestAnimationFrame(draw);
 
 /* ---------- 数据 ---------- */
 const fmt = s => new Date(s * 1000).toISOString().slice(11, 19);
-const STATE = { scanning: '扫描中…', connected: '<b>●</b> 已连接', disconnected: '已断开，重连中…' };
+const STATE = { scanning: '扫描中…', pairing: '等待系统配对…', connected: '<b>●</b> 已连接', disconnected: '已断开，重连中…', unbound: '已解除绑定' };
 
 let items = [], said = [], tab = 'task', freshId = null;
 const esc = t => t.replace(/[&<>]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;'}[c]));
@@ -562,9 +562,17 @@ function connect() {
       reload();
     }
     else if (m.type === 'status') {
-      $('state').innerHTML = STATE[m.state] || m.state;
+      if (m.state) $('state').innerHTML = STATE[m.state] || m.state;
       if (m.secs != null) $('dur').textContent = fmt(m.secs);
       if (m.battery != null) $('bat').textContent = m.battery + ' %';
+      if (m.encrypted != null) {
+        $('sec').style.display = m.encrypted ? '' : 'none';
+        $('sec').textContent = m.tb1 ? '🔒 加密 · TB1' : '🔒 加密';
+        $('unbind').style.display = (m.encrypted && m.state !== 'unbound' && m.state !== 'disconnected') ? '' : 'none';
+      }
+      if (m.state === 'unbound') { $('unbind').style.display = 'none'; $('rescan').style.display = ''; }
+      else if (m.state === 'scanning' || m.state === 'connected') { $('rescan').style.display = 'none'; }
+      if (m.error) { $('heard').textContent = '⚠ ' + m.error; }
       if (m.imu) $('imu').textContent = m.imu === 'on' ? 'IMU ● 100Hz' : 'IMU 未开(请刷固件)';
       if (m.lost != null) $('lost').textContent = 'lost ' + m.lost;
       if (m.llm) $('llm').textContent = {ready: 'qwen ●', starting: 'qwen 启动中', off: 'qwen 未开'}[m.llm]
@@ -587,6 +595,17 @@ function countdown(n) {
 $('enroll').onclick = async () => {
   const r = await fetch('/api/enroll', {method: 'POST'});
   if (!r.ok) $('vstate').textContent = '录入失败：' + ((await r.json()).error || r.status);
+};
+$('unbind').onclick = async () => {
+  if (!confirm('解除蓝牙加密绑定？解绑后吊坠可立即给其他手机或余音 App 配对；若之后要连回本电脑，请在系统蓝牙设置中先删除该设备。')) return;
+  const r = await fetch('/api/ble/unbind', {method: 'POST'});
+  const d = await r.json();
+  if (!r.ok) $('heard').textContent = '⚠ ' + (d.error || r.status);
+  else $('heard').textContent = '已解除绑定，现在可由其他设备配对连接';
+};
+$('rescan').onclick = async () => {
+  await fetch('/api/ble/reconnect', {method: 'POST'});
+  $('heard').textContent = '正在重新扫描吊坠…';
 };
 
 $('recs').addEventListener('toggle', async e => {

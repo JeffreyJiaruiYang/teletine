@@ -276,12 +276,60 @@ def log_battery(pct):
 
 ENROLL = {"need": 0, "buf": []}     # 网页点「录入」后，从音频流里收集这么多采样
 ACTIVE_DETECTOR = {"ref": None, "imu_ok": False}
+ACTIVE_BLE = {"client": None, "encrypted": False, "unbind_paused": False}
+
+
+def decode_tb1_bundle(data: bytearray):
+    """Parse Teletine TB1 audio bundle: [seq16 LE, 0xFF, count, (len8, frame) x count]."""
+    if len(data) < 5 or data[2] != 0xFF:
+        return None
+    count = data[3]
+    if count < 1 or count > 8:
+        return None
+    frames = []
+    pos = 4
+    for _ in range(count):
+        if pos >= len(data):
+            return None
+        flen = data[pos]
+        pos += 1
+        if flen == 0 or pos + flen > len(data):
+            return None
+        frames.append(bytes(data[pos:pos + flen]))
+        pos += flen
+    return frames if pos == len(data) else None
+
+
+async def _ensure_ble_encrypted(c: BleakClient, push=None):
+    """Detect encrypted Teletine/Yuyin firmware and trigger Windows pairing if needed."""
+    has_ctrl = any(
+        ch.uuid.lower() == CTRL_CHAR
+        for svc in c.services
+        for ch in svc.characteristics
+    )
+    if not has_ctrl:
+        return False
+    try:
+        await c.read_gatt_char(CTRL_CHAR)
+        return True
+    except Exception:
+        print("[蓝牙] 检测到加密固件，正在请求系统配对（如弹出 Windows 配对提示请点「允许」）…")
+        if push:
+            await push({"type": "status", "state": "pairing"})
+        try:
+            await c.pair()
+        except TypeError:
+            await c.pair(protection_level=1)
+        except Exception as pe:
+            raise RuntimeError(
+                f"蓝牙加密配对失败（{pe}）：若吊坠已绑定其他手机，请先在原手机 App 点「解除绑定」"
+            ) from pe
+        await c.read_gatt_char(CTRL_CHAR)
+        return True
 
 
 async def stream_once(dev, asr, push, keep_audio):
     """连一次吊坠，一直收到断开为止。每次连接一个 wav 文件。"""
-    c = BleakClient(dev)
-    await c.connect()
     wf, path = None, None
     started = dt.datetime.now()
     session = started.strftime("%Y%m%d-%H%M%S" if keep_audio else "%Y%m%d-%H%M%S-%f")
@@ -299,15 +347,17 @@ async def stream_once(dev, asr, push, keep_audio):
         wf.setframerate(RATE)
     dec = OpusDecoder()
     t0 = asyncio.get_running_loop().time()
-    st = {"pkts": 0, "lost": 0, "last": None, "acc": []}
+    st = {"pkts": 0, "lost": 0, "last": None, "acc": [], "frag": bytearray(), "last_frag": -1}
 
-    def on_audio(_, data: bytearray):
-        idx = data[0] | (data[1] << 8)
-        if st["last"] is not None and idx != (st["last"] + 1) & 0xFFFF:
-            st["lost"] += (idx - st["last"] - 1) & 0xFFFF
-        st["last"] = idx
-        st["pkts"] += 1
-        pcm = dec.decode(bytes(data[3:]))
+    def handle_opus_frame(frame_bytes: bytes):
+        if not frame_bytes:
+            return
+        try:
+            pcm = dec.decode(frame_bytes)
+        except Exception:
+            return
+        if len(pcm) == 0:
+            return
         detector.feed_audio(pcm)
         if wf:
             wf.writeframes(pcm.tobytes())
@@ -317,6 +367,45 @@ async def stream_once(dev, asr, push, keep_audio):
             ENROLL["need"] -= len(pcm)
         if asr:
             asr.feed(pcm)
+
+    def on_audio(_, data: bytearray):
+        if len(data) <= 3:
+            return
+        idx = data[0] | (data[1] << 8)
+        frag = data[2]
+        if st["last"] is not None and idx != (st["last"] + 1) & 0xFFFF:
+            st["lost"] += (idx - st["last"] - 1) & 0xFFFF
+        st["last"] = idx
+        st["pkts"] += 1
+        # TB1 batched packet: 2~5 Opus frames packed in one BLE notification
+        if frag == 0xFF:
+            if st["frag"]:
+                handle_opus_frame(bytes(st["frag"]))
+                st["frag"].clear()
+                st["last_frag"] = -1
+            frames = decode_tb1_bundle(data)
+            if frames:
+                for fr in frames:
+                    handle_opus_frame(fr)
+            return
+        # Standard Omi framing: frag == 0 starts a new frame, frag > 0 continues it
+        if frag == 0:
+            if st["frag"]:
+                handle_opus_frame(bytes(st["frag"]))
+                st["frag"].clear()
+            st["frag"].extend(data[3:])
+            st["last_frag"] = 0
+            # Typical single-packet 10 ms Opus frame (~35..80 bytes) decodes right away
+            if len(data) < 180:
+                handle_opus_frame(bytes(st["frag"]))
+                st["frag"].clear()
+                st["last_frag"] = -1
+        elif frag == st["last_frag"] + 1:
+            st["frag"].extend(data[3:])
+            st["last_frag"] = frag
+        else:
+            st["frag"].clear()
+            st["last_frag"] = -1
 
     def on_imu(_, data: bytearray):
         parsed = slide_sound.parse_imu_packet(bytes(data))
@@ -329,7 +418,20 @@ async def stream_once(dev, asr, push, keep_audio):
             kind_cn = {"slide": "推牌", "spin": "旋牌", "slide_quiet": "轻推"}.get(hit["kind"], hit["kind"])
             print(f"[推牌] {kind_cn}  conf={hit['conf']:.2f}  jerk={hit['jerk']}g  gyro={hit['gyro']}°/s  snr={hit['snr']}")
 
-    async with c:
+    async with BleakClient(dev, timeout=20.0) as c:
+        ble_encrypted = await _ensure_ble_encrypted(c, push=push)
+        ACTIVE_BLE["client"] = c
+        ACTIVE_BLE["encrypted"] = ble_encrypted
+
+        # Opt into TB1 audio batching (~25 pkt/s instead of 100 pkt/s); gracefully falls back on legacy/Yuyin firmware
+        tb1_ok = False
+        try:
+            await c.write_gatt_char(AUDIO_CODEC, b"TB\x01", response=True)
+            tb1_ok = True
+            print("[蓝牙] 已开启 TB1 音频合包（低包率省电模式）")
+        except Exception:
+            print("[蓝牙] 使用标准 100 包/秒 Omi 音频流")
+
         battery = None
         try:
             battery = (await c.read_gatt_char(BATTERY))[0]
@@ -339,11 +441,11 @@ async def stream_once(dev, asr, push, keep_audio):
         try:
             await c.start_notify(IMU_DATA, on_imu)
             ACTIVE_DETECTOR["imu_ok"] = True
-            await push({"type": "status", "imu": "on"})
+            await push({"type": "status", "imu": "on", "encrypted": ble_encrypted, "tb1": tb1_ok})
             print("[六轴] 已订阅 100 Hz 六轴 IMU：启用六轴 + 麦克风融合推牌计数")
         except Exception:
             ACTIVE_DETECTOR["imu_ok"] = False
-            await push({"type": "status", "imu": "off"})
+            await push({"type": "status", "imu": "off", "encrypted": ble_encrypted, "tb1": tb1_ok})
             print("[六轴] 当前固件未开启六轴 IMU 服务，推牌计数暂停（请刷写新版 omi_devkit1_softoff.uf2）")
         if asr:
             def on_button(_, data: bytearray):
@@ -357,10 +459,14 @@ async def stream_once(dev, asr, push, keep_audio):
                 print("[按键] 已订阅：按住说话，松开就记")
             except Exception:
                 print("[按键] 这个固件没有按键服务，只能用唤醒词")
-        print(f"[蓝牙] 已连接" + (f"，录音写入 {path}" if wf else "（不存录音）"))
+        mode_tag = f"{'🔒 加密' if ble_encrypted else '明文'}{' · TB1合包' if tb1_ok else ''}"
+        print(f"[蓝牙] 已连接（{mode_tag}）" + (f"，录音写入 {path}" if wf else "（不存录音）"))
+        await push({"type": "status", "state": "connected", "battery": battery,
+                    "encrypted": ble_encrypted, "tb1": tb1_ok, "error": "",
+                    "imu": "on" if ACTIVE_DETECTOR["imu_ok"] else "off", "secs": 0, "lost": 0})
         n = 0
         try:
-            while c.is_connected:
+            while c.is_connected and not ACTIVE_BLE["unbind_paused"]:
                 await asyncio.sleep(0.1)          # 每 0.1 秒给网页一个音量
                 if clicks:
                     batch = clicks[:]
@@ -393,9 +499,12 @@ async def stream_once(dev, asr, push, keep_audio):
                         pass
                 if n % 10 == 0:
                     await push({"type": "status", "state": "connected", "battery": battery,
+                                "encrypted": ble_encrypted, "tb1": tb1_ok,
                                 "imu": "on" if ACTIVE_DETECTOR["imu_ok"] else "off",
                                 "secs": asyncio.get_running_loop().time() - t0, "lost": st["lost"]})
         finally:
+            ACTIVE_BLE["client"] = None
+            ACTIVE_BLE["encrypted"] = False
             ACTIVE_DETECTOR["ref"] = None
             ACTIVE_DETECTOR["imu_ok"] = False
             if clicks:
@@ -412,6 +521,7 @@ async def main(args):
             print("[蓝牙] 未找到吊坠，请确认已开机")
             return
         async with BleakClient(dev, timeout=20.0) as c:
+            await _ensure_ble_encrypted(c)
             await c.write_gatt_char(CTRL_CHAR, bytes([0x01]), response=True)
             print("[蓝牙] 已发送解除绑定指令（0x01），吊坠现在可被其他手机/App 配对连接")
         return
@@ -552,9 +662,35 @@ async def main(args):
             await push({"type": "status", "llm": "ready" if ready else "off", "pending": pending})
             await asyncio.sleep(60)
 
+    async def handle_unbind():
+        c = ACTIVE_BLE.get("client")
+        if c is None or not c.is_connected:
+            return {"error": "当前未连接吊坠"}
+        if not ACTIVE_BLE.get("encrypted"):
+            return {"error": "当前固件未开启加密绑定"}
+        try:
+            await c.write_gatt_char(CTRL_CHAR, bytes([0x01]), response=True)
+        except Exception as e:
+            return {"error": f"发送解绑指令失败：{e}"}
+        ACTIVE_BLE["unbind_paused"] = True
+        print("[蓝牙] 已解除绑定并暂停自动重连，现在可由其他手机/App 配对连接")
+        await push({"type": "status", "state": "unbound", "encrypted": False, "tb1": False, "error": ""})
+        return {"ok": True}
+
+    async def handle_reconnect():
+        ACTIVE_BLE["unbind_paused"] = False
+        await push({"type": "status", "state": "scanning", "error": ""})
+        return {"ok": True}
+
+    web.on_unbind = handle_unbind
+    web.on_reconnect = handle_reconnect
+
     asyncio.create_task(llm_keeper())
 
     while True:                                   # 断了就重新找、重新连
+        if ACTIVE_BLE["unbind_paused"]:
+            await asyncio.sleep(1)
+            continue
         await push({"type": "status", "state": "scanning"})
         dev = await find_device(args.name)
         if not dev:
@@ -564,7 +700,11 @@ async def main(args):
             await stream_once(dev, asr, push, args.keep_audio)
         except Exception as e:
             print(f"[蓝牙] 断开或连接失败：{e}")
-        await push({"type": "status", "state": "disconnected"})
+            await push({"type": "status", "state": "disconnected", "encrypted": False, "tb1": False, "error": str(e)})
+            await asyncio.sleep(3)
+            continue
+        if not ACTIVE_BLE["unbind_paused"]:
+            await push({"type": "status", "state": "disconnected", "encrypted": False, "tb1": False})
         await asyncio.sleep(2)
 
 

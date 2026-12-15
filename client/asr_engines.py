@@ -10,7 +10,11 @@
   whisper    原来的 faster-whisper small：提示词里带唤醒词才认得出，但会在噪音里幻听出唤醒词，
              所以要配合客户端的「唤醒词复核」。
 """
+import gc
+import os
 import re
+import threading
+import time
 from pathlib import Path
 
 import numpy as np
@@ -105,13 +109,37 @@ class AutoASR:
       - SenseVoice 什么都没听出来 → 多半不是人话，不让 Qwen3 去编
       - 短于 0.8 秒 → 只用 SenseVoice（Qwen3 在很短的声音上会编词）
       - Qwen3 的字数比 SenseVoice 多一倍以上 → 判定在编，改用 SenseVoice
-      - 去复读、繁转简"""
+      - 去复读、繁转简
+      - 闲置卸载：Qwen3-ASR 0.6B 默认按需加载，闲置超过 IDLE_S（默认 600 秒）自动从内存释放"""
     needs_wake_recheck = False
     SHORT_S = 0.8
+    IDLE_S = float(os.environ.get("TELETINE_ASR_IDLE_S", "600"))
 
     def __init__(self):
-        self.fast, self.acc = SherpaASR("sensevoice"), SherpaASR("qwen3")
+        self.fast = SherpaASR("sensevoice")
+        self._acc = None
+        self._acc_used = 0.0
+        self._lock = threading.Lock()
         self.last = {}
+        if self.IDLE_S > 0:
+            threading.Thread(target=self._reaper, daemon=True).start()
+
+    def _get_acc(self):
+        if self._acc is None:
+            t0 = time.time()
+            self._acc = SherpaASR("qwen3")
+            print(f"[转写] Qwen3-ASR 按需加载完成 ({time.time() - t0:.1f}s)")
+        self._acc_used = time.time()
+        return self._acc
+
+    def _reaper(self):
+        while True:
+            time.sleep(30)
+            with self._lock:
+                if self._acc is not None and (time.time() - self._acc_used) > self.IDLE_S:
+                    self._acc = None
+                    gc.collect()
+                    print("[转写] Qwen3-ASR 闲置超 10 分钟，已自动卸载释放内存")
 
     def text(self, audio, wake_hint=True):
         dur = len(audio) / R
@@ -122,7 +150,8 @@ class AutoASR:
         if dur < self.SHORT_S:
             self.last = {"engine": "fast", "why": "短句"}
             return f
-        q = collapse_repeats(t2s(self.acc.text(audio)))
+        with self._lock:
+            q = collapse_repeats(t2s(self._get_acc().text(audio)))
         if not q:
             self.last = {"engine": "fast", "why": "Qwen3 为空"}
             return f
