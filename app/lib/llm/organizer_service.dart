@@ -94,17 +94,25 @@ class OrganizerService {
       if (settings.apiKey.trim().isNotEmpty)
         'Authorization': 'Bearer ${settings.apiKey.trim()}',
     };
-    final body = jsonEncode({
-      'model': settings.apiModel.trim(),
-      'temperature': temperature,
-      'response_format': {'type': 'json_object'},
-      'messages': [
-        {'role': 'user', 'content': prompt},
-      ],
-    });
-    final resp = await http
-        .post(uri, headers: headers, body: body)
-        .timeout(const Duration(seconds: 45));
+    Future<http.Response> sendReq(bool withJsonFormat) {
+      final payload = <String, dynamic>{
+        'model': settings.apiModel.trim(),
+        'temperature': temperature,
+        if (withJsonFormat) 'response_format': {'type': 'json_object'},
+        'messages': [
+          {'role': 'user', 'content': prompt},
+        ],
+      };
+      return http
+          .post(uri, headers: headers, body: jsonEncode(payload))
+          .timeout(const Duration(seconds: 120));
+    }
+
+    var resp = await sendReq(true);
+    // LM Studio / some local OpenAI servers reject response_format=json_object with HTTP 400
+    if (resp.statusCode == 400) {
+      resp = await sendReq(false);
+    }
     if (resp.statusCode < 200 || resp.statusCode >= 300) {
       throw Exception('HTTP ${resp.statusCode}: ${utf8.decode(resp.bodyBytes)}');
     }
@@ -677,4 +685,254 @@ ${itemTxt.isEmpty ? '（无）' : itemTxt}''';
     await db.saveDayCache(day, cache);
     return loadDayVoice(day);
   }
+
+  // ---------------- Interactive AI Review (AI Core + OpenAI-compatible API) ----------------
+  Future<String> aiCoreStatus() async {
+    try {
+      return await const MethodChannel('teletine/aicore')
+              .invokeMethod<String>('status') ??
+          'unavailable';
+    } catch (_) {
+      return 'unavailable';
+    }
+  }
+
+  Future<ReviewContextBundle> buildReviewContext({
+    required int daysCount,
+    required bool compact,
+    bool mineOnly = false,
+  }) async {
+    final now = DateTime.now();
+    final dayKeys = <String>[
+      for (var i = daysCount - 1; i >= 0; i--)
+        todayYmd(now.subtract(Duration(days: i))),
+    ];
+    final allItems = await db.loadItems();
+    final slideDays = await db.loadSlideDays();
+
+    final buf = StringBuffer();
+    var lineCount = 0;
+    var slideCount = 0;
+
+    final maxTotalChars = compact ? 2200 : 12000;
+    final perDayBudget = (maxTotalChars * 0.72 / daysCount).round().clamp(450, 4500);
+
+    for (final day in dayKeys) {
+      final rows = await db.loadDayTranscripts(day);
+      final valid = rows.where((r) {
+        if (r.dropReason != null && r.dropReason!.isNotEmpty) return false;
+        if (mineOnly && !r.me) return false;
+        return r.text.trim().isNotEmpty;
+      }).toList();
+      lineCount += valid.length;
+      final slides = slideDays[day] ?? 0;
+      slideCount += slides;
+
+      final dayBuf = StringBuffer();
+      dayBuf.writeln('【$day】${slides > 0 ? '（推牌 $slides 次）' : ''}');
+
+      final cache = await db.loadDayCache(day);
+      final todayObj = cache['today'] as Map?;
+      final headline = (todayObj?['headline'] as String? ?? '').trim();
+      if (headline.isNotEmpty) {
+        dayBuf.writeln('当日主题：$headline');
+      }
+
+      if (valid.isEmpty) {
+        dayBuf.writeln('（无语音转写）');
+      } else {
+        final linesText = StringBuffer();
+        // Take the most recent lines if the day exceeds budget
+        final picked = <String>[];
+        var used = 0;
+        for (var i = valid.length - 1; i >= 0; i--) {
+          final r = valid[i];
+          final tag = !r.me ? '[别人] ' : '';
+          final s = '${r.time.substring(0, r.time.length >= 5 ? 5 : r.time.length)} $tag${r.text.trim()}';
+          if (used + s.length + 1 > perDayBudget && picked.isNotEmpty) break;
+          picked.add(s);
+          used += s.length + 1;
+        }
+        for (final s in picked.reversed) {
+          linesText.writeln(s);
+        }
+        dayBuf.write(linesText.toString());
+      }
+      buf.writeln(dayBuf.toString().trimRight());
+      buf.writeln();
+    }
+
+    final daySet = dayKeys.toSet();
+    final relItems = allItems.where((i) {
+      final inDay = daySet.any((d) =>
+          i.time.startsWith(d) ||
+          (i.doneAt ?? '').startsWith(d) ||
+          i.doneDates.contains(d));
+      final openTask = i.kind == 'task' && !i.doneNow();
+      return inDay || openTask;
+    }).toList();
+
+    if (relItems.isNotEmpty) {
+      buf.writeln('【任务 / 记录 / 备忘】');
+      final cap = compact ? 14 : 40;
+      final shown = relItems.length > cap ? relItems.sublist(relItems.length - cap) : relItems;
+      for (final i in shown) {
+        final st = i.kind == 'task' ? (i.doneNow() ? '已完成' : '未完成') : i.kind;
+        buf.writeln('- [$st] ${i.text}${i.when != null && i.when!.isNotEmpty ? '（${i.when}）' : ''}');
+      }
+    }
+
+    var text = buf.toString().trim();
+    if (text.length > maxTotalChars) {
+      text = text.substring(text.length - maxTotalChars);
+    }
+
+    return ReviewContextBundle(
+      text: text,
+      daysCount: daysCount,
+      transcriptLines: lineCount,
+      itemCount: relItems.length,
+      slideCount: slideCount,
+    );
+  }
+
+  Future<ReviewReply> chatReview({
+    required AppSettings settings,
+    required bool useAiCore,
+    required String contextText,
+    required List<ReviewMessage> history,
+    required String question,
+  }) async {
+    final sw = Stopwatch()..start();
+    final sysPrompt = '''你是用户的私人复盘搭档（Teletine）。请严格基于下面提供的真实语音转写、任务与记录来陪用户复盘。
+原则：
+1. 忠于记录：只引用和推断记录里实际发生的事，不要编造没提过的细节；如果记录太少就直说。
+2. 直接有用：结论先行、分点清晰、语言自然克制，不讲空洞鸡汤。
+3. 帮用户抓盲点：指出真正值得推进的下一步、遗漏的承诺或值得沉淀的想法。
+
+--- 用户的真实记录（仅文本，音频未离开设备） ---
+${contextText.isEmpty ? '（所选时间段内暂无记录）' : contextText}''';
+
+    if (useAiCore) {
+      const ch = MethodChannel('teletine/aicore');
+      final st = await ch.invokeMethod<String>('ensure');
+      if (st != 'available') {
+        throw Exception('端侧 AI Core 不可用（当前状态：$st）。请确认设备支持 Gemini Nano 且系统 AI Core 已更新。');
+      }
+      final recent = history.length > 4 ? history.sublist(history.length - 4) : history;
+      final conv = StringBuffer(sysPrompt);
+      conv.writeln('\n\n--- 对话 ---');
+      for (final m in recent) {
+        conv.writeln('${m.isUser ? '用户' : '复盘搭档'}：${m.text}');
+      }
+      conv.writeln('用户：$question');
+      conv.writeln('复盘搭档：');
+
+      final raw = await ch
+              .invokeMethod<String>('generate', {'prompt': conv.toString(), 'temperature': 0.35})
+              .timeout(const Duration(seconds: 90)) ??
+          '';
+      sw.stop();
+      final cleaned = raw.trim();
+      if (cleaned.isEmpty) {
+        throw Exception('AI Core 返回为空（可能是上下文超限或触发安全过滤）');
+      }
+      return ReviewReply(
+        text: cleaned,
+        engineLabel: '端侧 AI Core',
+        elapsedMs: sw.elapsedMilliseconds,
+      );
+    }
+
+    if (settings.apiBaseUrl.trim().isEmpty || settings.isAiCore || settings.apiModel.trim().isEmpty) {
+      throw Exception('请先在设置里配置电脑或云端 API 地址与模型名（例如 http://127.0.0.1:1234/v1）');
+    }
+
+    final base = settings.apiBaseUrl.trim().replaceAll(RegExp(r'/+$'), '');
+    final uri = Uri.parse('$base/chat/completions');
+    final headers = <String, String>{
+      'Content-Type': 'application/json',
+      if (settings.apiKey.trim().isNotEmpty)
+        'Authorization': 'Bearer ${settings.apiKey.trim()}',
+    };
+    final recent = history.length > 10 ? history.sublist(history.length - 10) : history;
+    final messages = <Map<String, String>>[
+      {'role': 'system', 'content': sysPrompt},
+      for (final m in recent) {'role': m.isUser ? 'user' : 'assistant', 'content': m.text},
+      {'role': 'user', 'content': question},
+    ];
+    final resp = await http
+        .post(
+          uri,
+          headers: headers,
+          body: jsonEncode({
+            'model': settings.apiModel.trim(),
+            'temperature': 0.45,
+            'messages': messages,
+          }),
+        )
+        .timeout(const Duration(seconds: 120));
+    sw.stop();
+    if (resp.statusCode < 200 || resp.statusCode >= 300) {
+      throw Exception('HTTP ${resp.statusCode}: ${utf8.decode(resp.bodyBytes)}');
+    }
+    final data = jsonDecode(utf8.decode(resp.bodyBytes)) as Map<String, dynamic>;
+    var content =
+        ((data['choices'] as List).first as Map)['message']['content'] as String;
+    content = content
+        .replaceAll(RegExp(r'<think>[\s\S]*?</think>', multiLine: true), '')
+        .trim();
+    if (content.isEmpty) {
+      throw Exception('模型返回为空');
+    }
+    return ReviewReply(
+      text: content,
+      engineLabel: settings.shortModelLabel,
+      elapsedMs: sw.elapsedMilliseconds,
+    );
+  }
+}
+
+class ReviewContextBundle {
+  const ReviewContextBundle({
+    required this.text,
+    required this.daysCount,
+    required this.transcriptLines,
+    required this.itemCount,
+    required this.slideCount,
+  });
+
+  final String text;
+  final int daysCount;
+  final int transcriptLines;
+  final int itemCount;
+  final int slideCount;
+}
+
+class ReviewMessage {
+  const ReviewMessage({
+    required this.isUser,
+    required this.text,
+    this.engineLabel,
+    this.elapsedMs,
+    this.isError = false,
+  });
+
+  final bool isUser;
+  final String text;
+  final String? engineLabel;
+  final int? elapsedMs;
+  final bool isError;
+}
+
+class ReviewReply {
+  const ReviewReply({
+    required this.text,
+    required this.engineLabel,
+    required this.elapsedMs,
+  });
+
+  final String text;
+  final String engineLabel;
+  final int elapsedMs;
 }

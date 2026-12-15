@@ -19,6 +19,7 @@ import 'blobmoji.dart';
 import 'device_page.dart';
 import 'item_editor_sheet.dart';
 import 'mascot.dart';
+import 'review_chat_page.dart';
 import 'ring_calendar.dart';
 import 'settings_sheet.dart';
 
@@ -430,6 +431,13 @@ class _HomeScreenState extends State<HomeScreen> {
                 ),
               ),
             ),
+          ),
+          IconButton(
+            tooltip: '和 AI 复盘',
+            onPressed: () => Navigator.of(context).push(MaterialPageRoute<void>(
+              builder: (_) => ReviewChatPage(controller: c),
+            )),
+            icon: Icon(Icons.auto_awesome_rounded, color: pal.accent, size: 22),
           ),
           IconButton(
             tooltip: '搜索全部记录',
