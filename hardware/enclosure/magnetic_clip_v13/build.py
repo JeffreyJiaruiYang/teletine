@@ -1,8 +1,14 @@
-"""Teletine v13 sandwich biscuit, CadQuery 2.6.1.
+"""Teletine Gen-1 Biscuit (v13) symmetric sandwich-biscuit enclosure, CadQuery 2.6.1.
 
-Run build.py for both sizes, or build.py 25 / build.py 27 for one size.
-Lid up, USB facing the observer. The tray starts at Z=0.20, the clothing
-plate at Z=0. Both outer faces carry the same recessed fishbone seal.
+Run `python build.py` to generate the unified 502025 (200 mAh, 27x20x5 mm) STLs,
+STEP assembly, and print zip:
+- Overall assembled height: 9.0 mm (3.6 mm scalloped lid + 5.4 mm smooth cream tray;
+  stacked with 3.6 mm clothing plate = 12.6 mm).
+- Magnets: two Ø10x2 mm magnets XY-centered at 14.0 mm pitch, 0.60 mm tray skin
+  + 0.40 mm plate skin (1.00 mm total gap).
+- Features: flush print-in-place breakaway RST button (+ standalone rst.stl),
+  concentric R1.45 rounded USB-C pill aperture, 0.60 mm elevated PCB standoffs
+  with 2.60 mm under-PCB wire bay, and recessed fishbone seals on both outer faces.
 """
 import argparse
 from collections import Counter
@@ -342,7 +348,7 @@ def build_enclosure(length=27, thickness=5, centres=CENTRES, x_centered=True, wi
     """Build all 4 parts + verification for the standard 502025 (200 mAh) Biscuit enclosure."""
     length_gain = length - 25
     thickness_gain = thickness - 5
-    lid_h = H + thickness_gain  # 9.60 mm (assembled 9.40 mm) for standard 502025 (27x20x5 mm)
+    lid_h = H + thickness_gain  # 9.20 mm (assembled 9.00 mm) for standard 502025 (27x20x5 mm)
 
     # 1. Load & position Seeed XIAO nRF52840 Sense STEP at PCB_STANDOFF above FLOOR
     source = cq.importers.importStep(str(REF)).val()
@@ -645,6 +651,8 @@ def write_docs(folder, length, thickness, centres, x_centered, version_label, ex
         "两片接触面对贴（沿 USB/远边轴翻转合拢）时，**四边完全对齐**，彻底解决 v11 远近偏 1 mm 导致翻转错位 2 mm 的问题。"
     )
     (folder / "装配说明.md").write_text(f"""# Teletine 一代「饼干」磁力推牌外壳 · {version_label}（标准 502025 / 200 mAh 电池版）
+
+> **📥 直接下载可打印 STL（免装 CadQuery）**：本仓库仅保存参数化构建脚本 `build.py`，已导出校验好的 `.stl` 打印打包文件 **`teletine-v13-biscuit-502025-print.zip`** 请前往 **[GitHub Releases](https://github.com/JeffreyJiaruiYang/teletine/releases)** 直接下载。
 
 ## 统一坐标系约定（后续沟通基准）
 

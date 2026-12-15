@@ -11,6 +11,16 @@
 
 ---
 
+## 📦 直接下载成品（免编译：3D 打印 STL / 加密固件 / 安卓离线 APK）
+
+仓库源码默认不提交大型二进制文件与导出 STL，**开箱即用的成品全部发布在 [GitHub Releases](https://github.com/JeffreyJiaruiYang/teletine/releases)**：
+
+- **3D 打印外壳 STL 包**：`teletine-v13-biscuit-502025-print.zip`（含 `lid.stl` / `tray.stl` / `clothing_plate.stl` / `rst.stl` + `装配说明.md`，直接切片打印）
+- **加密固件（双击 RST 拖进 `XIAO-SENSE` 即可）**：`omi_devkit1_softoff.uf2`（含低功耗状态呼吸灯、BLE 加密与单机主解绑）
+- **独立离线安卓 App**：`teletine-v1.0.0-arm64-v8a.apk`
+
+---
+
 ## 仓库目录（一代饼干）
 
 | 路径 | 内容 | 状态 |

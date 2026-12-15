@@ -28,9 +28,8 @@
 
 为彻底消除手机录屏、系统混音、AAC 压缩、AGC 增益以及 USB 供电干扰，2026-12-12 构建了专用离线诊断固件与自动采集分析工具：
 
-- **诊断固件**：[firmware/omi_devkit_softoff/src/diag_pcm.c](firmware/omi_devkit_softoff/src/diag_pcm.c) + [prj_diag_pcm.conf](firmware/omi_devkit_softoff/prj_diag_pcm.conf) → [omi_devkit1_diag_pcm.uf2](firmware/omi_devkit_softoff/omi_devkit1_diag_pcm.uf2)
 - **采集与频谱分析脚本**：[client/diag_capture.py](client/diag_capture.py)
-- **实测原始 WAV 与 JSON 数据归档**：`client/recordings/diag_20261212-153220/`（共 9 个 16 kHz / 16-bit 原始 WAV + `results.json`）
+- **原始诊断固件与实测 WAV 档**：实验用临时离线诊断固件（`diag_pcm`）及 9 段 16 kHz / 16-bit 原始 WAV / `results.json` 仅留存本地归档、未随仓公开；完整量化指标已汇总于下文第三节总表。
 
 ### 实验条件控制
 1. **全程纯电池供电**：吊坠拔掉 USB 线，重启后静置于安静桌面，开机 1.0 s 后开始采样，采样期间所有 LED 熄灭，关闭六轴 IMU 与按键。
@@ -118,7 +117,4 @@
   - [firmware/omi_devkit_softoff/src/config.h](firmware/omi_devkit_softoff/src/config.h)
   - [firmware/omi_devkit_softoff/src/main.c](firmware/omi_devkit_softoff/src/main.c)（保留修复 DCDC 硬编码的 `#if IS_ENABLED` 改动）
   - [firmware/omi_devkit_softoff/src/mic.c](firmware/omi_devkit_softoff/src/mic.c)
-- 离线诊断固件与脚本（可随时复现）：
-  - [firmware/omi_devkit_softoff/src/diag_pcm.c](firmware/omi_devkit_softoff/src/diag_pcm.c) / [build_diag.bat](firmware/omi_devkit_softoff/build_diag.bat) / [omi_devkit1_diag_pcm.uf2](firmware/omi_devkit_softoff/omi_devkit1_diag_pcm.uf2)
-  - [client/diag_capture.py](client/diag_capture.py)
-- 实测原始数据：`client/recordings/diag_20261212-153220/results.json` 及 9 个 16 kHz bit-exact `.wav` 文件。
+- 采集与频谱分析脚本：[client/diag_capture.py](client/diag_capture.py)（临时诊断固件与 9 段原始 WAV 仅留存本地归档，未随仓公开）。
