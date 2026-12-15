@@ -102,9 +102,9 @@ static void softoff_check(void)
 #define WAKEUP_DETECT (1U << 16)
 LOG_MODULE_REGISTER(main, CONFIG_LOG_DEFAULT_LEVEL);
 
-static void codec_handler(uint8_t *data, size_t len)
+static void codec_handler(uint8_t *data, size_t len, uint16_t frame, uint8_t kbps, uint16_t session)
 {
-    int err = broadcast_audio_packets(data, len);
+    int err = broadcast_audio_packets(data, len, frame, kbps, session);
     if (err) {
         LOG_ERR("Failed to broadcast audio packets: %d", err);
     }

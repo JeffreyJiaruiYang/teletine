@@ -36,6 +36,18 @@ class _DevicePageState extends State<DevicePage> {
     super.dispose();
   }
 
+  String _audioStats(PendantController c) {
+    final link = c.audioLink;
+    final coverage = link.coverage;
+    if (coverage == null) return '';
+    final rate = (coverage * 100).round();
+    final priority = link.high ? '高优先级' : '普通优先级';
+    final details = link.kbps == null
+        ? ''
+        : 'TB2 · ${link.kbps} kbps · 积压 ${link.backlog * 20} ms · 缺失 ${link.missingFrames * 20} ms\n';
+    return '音频接收速度 $rate% · $priority\n$details';
+  }
+
   String _dur(int s) {
     final h = s ~/ 3600, m = (s % 3600) ~/ 60;
     return h > 0 ? '$h 小时 $m 分' : '$m 分';
@@ -314,6 +326,7 @@ class _DevicePageState extends State<DevicePage> {
             PaperCard(
               pal: pal,
               child: Text(
+                '${_audioStats(c)}'
                 '收包 ${c.audioPackets} · 丢包 ${c.lostPackets}\n'
                 '合包 ${c.audioBundles} · 合计 ${c.bundledFrames} 帧 · 异常 ${c.invalidBundles}\n'
                 'Opus 解码 ${c.opusDecodedFrames} 帧${c.opusDecodeErrors > 0 ? ' · 错 ${c.opusDecodeErrors}' : ''}\n'

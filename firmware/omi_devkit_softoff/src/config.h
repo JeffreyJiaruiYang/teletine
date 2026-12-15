@@ -9,7 +9,7 @@
 #else
 #define AUDIO_BUFFER_SAMPLES 16000 // 1s
 #endif
-#define NETWORK_RING_BUF_SIZE 32   // number of frames * CODEC_OUTPUT_MAX_BYTES
+#define AUDIO_TX_BYTES 12288  // ~4.3 s at 20 kbps including record headers
 #define MINIMAL_PACKET_SIZE 100    // Less than that doesn't make sence to send anything at all
 
 // PIN definitions
@@ -27,7 +27,8 @@
 
 #if CODEC_OPUS
 #define CODEC_PACKAGE_SAMPLES 160
-#define CODEC_OUTPUT_MAX_BYTES CODEC_PACKAGE_SAMPLES * 2 // Let's assume that 16bit is enough
+#define CODEC_OUTPUT_MAX_BYTES 320
+#define ADAPTIVE_SAMPLES 320 // 20 ms at 16 kHz
 #define CODEC_OPUS_APPLICATION OPUS_APPLICATION_RESTRICTED_LOWDELAY
 #define CODEC_OPUS_BITRATE 32000
 #define CODEC_OPUS_VBR 1 // Or 1

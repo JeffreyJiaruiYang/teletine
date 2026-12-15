@@ -106,6 +106,7 @@ static void reset_count()
 }
 static inline void notify_press()
 {
+    audio_set_ptt(true);
     final_button_state[0] = BUTTON_PRESS;
     LOG_INF("Button pressed");
     struct bt_conn *conn = get_current_connection();
@@ -116,6 +117,7 @@ static inline void notify_press()
 
 static inline void notify_unpress()
 {
+    audio_set_ptt(false);
     final_button_state[0] = BUTTON_RELEASE;
     LOG_INF("Button released");
     struct bt_conn *conn = get_current_connection();

@@ -161,7 +161,15 @@ class PendantController extends ChangeNotifier {
   // Internal subscriptions & timers
   StreamSubscription? _scanSub, _connSub, _audioSub, _buttonSub, _imuSub, _speechSub;
   Timer? _tick100ms, _secTimer, _batteryTimer, _passiveTimer, _pendingTimer, _enrollTimer, _calibTimer;
-  final List<Uint8List> _opusBatch = [];
+  final List<({Uint8List frame, int gap, bool? ptt})> _opusBatch = [];
+  AudioLink audioLink = AudioLink();
+  final _audioClock = Stopwatch();
+  bool _adaptive = false;
+  bool _pttPressed = false;
+  bool _recordingPtt = false;
+  bool _changingPriority = false;
+  int _retryPriorityAt = 0;
+  int _nextAudioLogMs = 5000;
   bool _decodingBatch = false;
   final List<String> _passiveQueue = [];
   String _passiveContext = '';
@@ -209,6 +217,7 @@ class PendantController extends ChangeNotifier {
 
     _secTimer = Timer.periodic(const Duration(seconds: 1), (_) {
       if (_connectedAt != null && linkState == 'connected') {
+        _monitorAudio();
         sessionSecs = DateTime.now().difference(_connectedAt!).inSeconds;
         notifyListeners();
       }
@@ -388,6 +397,7 @@ class PendantController extends ChangeNotifier {
           audioPackets = 0;
           audioBundles = bundledFrames = invalidBundles = 0;
           _opusBatch.clear();
+          _resetAudioLink();
           decodedSamples = 0;
           lastRms = 0.0;
           _lastAudioSeq = null;
@@ -407,7 +417,73 @@ class PendantController extends ChangeNotifier {
     );
   }
 
+  void _resetAudioLink() {
+    _audioClock..stop()..reset();
+    audioLink = AudioLink();
+    _adaptive = false;
+    _pttPressed = false;
+    _retryPriorityAt = 0;
+    _nextAudioLogMs = 5000;
+    if (_recordingPtt) _speech.setPtt(false);
+    _recordingPtt = false;
+  }
+
+  void _monitorAudio() {
+    if (!_audioClock.isRunning) return;
+    final elapsed = _audioClock.elapsedMilliseconds;
+    final high = audioLink.measure(elapsed, decodedSamples, talking: _pttPressed);
+    unawaited(_setPriority(high));
+    if (elapsed >= _nextAudioLogMs) {
+      _nextAudioLogMs = elapsed + 10000;
+      debugPrint('TeletineBLE ms=$elapsed pcm=$decodedSamples '
+          'lost=$lostPackets errors=$opusDecodeErrors invalid=$invalidBundles '
+          'kbps=${audioLink.kbps} backlog=${audioLink.backlog} '
+          'missing=${audioLink.missingFrames} high=${audioLink.high}');
+    }
+  }
+
+  Future<void> _setPriority(bool high) async {
+    final id = _connectedId;
+    final link = audioLink;
+    if (high && !link.high) link.markCongested();
+    if (id == null || link.high == high || _changingPriority ||
+        _audioClock.elapsedMilliseconds < _retryPriorityAt) {
+      return;
+    }
+    _changingPriority = true;
+    try {
+      await _ble.requestConnectionPriority(
+        deviceId: id,
+        priority: high ? ConnectionPriority.highPerformance : ConnectionPriority.balanced,
+      ).timeout(const Duration(seconds: 4));
+      link.high = high;
+      debugPrint('TeletineBLE highPriority=$high');
+    } catch (_) {
+      if (link == audioLink) _retryPriorityAt = _audioClock.elapsedMilliseconds + 5000;
+    } finally {
+      _changingPriority = false;
+    }
+  }
+
   Future<void> setAudioBatch(bool enabled) async {
+    final epoch = audioConnectionEpoch;
+    if (enabled) {
+      try {
+        await _writeAudioMode(2);
+        if (epoch == audioConnectionEpoch) _adaptive = true;
+        return;
+      } catch (_) {
+        if (epoch != audioConnectionEpoch) return;
+      }
+    }
+    await _writeAudioMode(enabled ? 1 : 0);
+    if (epoch == audioConnectionEpoch) {
+      _adaptive = false;
+      audioLink.resetStream();
+    }
+  }
+
+  Future<void> _writeAudioMode(int mode) async {
     final id = _connectedId;
     if (id == null) throw StateError('Disconnected');
     await _ble.writeCharacteristicWithResponse(
@@ -416,7 +492,7 @@ class PendantController extends ChangeNotifier {
           characteristicId: _audioFormat,
           deviceId: id,
         ),
-        value: [0x54, 0x42, enabled ? 1 : 0],
+        value: [0x54, 0x42, mode],
       ).timeout(const Duration(seconds: 25));
   }
 
@@ -447,6 +523,7 @@ class PendantController extends ChangeNotifier {
     _batteryTimer?.cancel();
     _connectedId = null;
     _connectedAt = null;
+    _resetAudioLink();
     _battValley = null;
     _battPeak = null;
     _battRecentRaw.clear();
@@ -478,10 +555,10 @@ class PendantController extends ChangeNotifier {
     }
     if (_connectedId != id) return;
 
-    // TB v1 is opt-in. Older firmware exposes a read-only codec characteristic.
+    // Negotiate TB2, then TB1, then legacy single frames.
     try {
       await setAudioBatch(true);
-      debugPrint('TeletineBLE TB1 accepted');
+      debugPrint('TeletineBLE TB${_adaptive ? 2 : 1} accepted');
     } catch (_) {
       debugPrint('TeletineBLE legacy audio');
     }
@@ -506,12 +583,15 @@ class PendantController extends ChangeNotifier {
           if (data.isEmpty) return;
           final state = data[0];
           if (state == 4) {
-            _speech.setPtt(true);
+            _pttPressed = true;
+            unawaited(_setPriority(true));
+            if (!_adaptive) _updatePtt(true);
             HapticFeedback.lightImpact();
             heard = const HeardBanner(text: '◉ 录音中…', busy: true);
             notifyListeners();
           } else if (state == 5) {
-            _speech.setPtt(false);
+            _pttPressed = false;
+            if (!_adaptive) _updatePtt(false);
           }
         }, onError: (_) {});
 
@@ -589,6 +669,7 @@ class PendantController extends ChangeNotifier {
     _batteryTimer?.cancel();
     _connectedId = null;
     _connectedAt = null;
+    _resetAudioLink();
     _battValley = null;
     _battPeak = null;
     _battRecentRaw.clear();
@@ -610,6 +691,16 @@ class PendantController extends ChangeNotifier {
   }
 
   // ---------------- Audio & IMU Streams ----------------
+  void _updatePtt(bool pressed) {
+    if (_recordingPtt == pressed) return;
+    _recordingPtt = pressed;
+    _speech.setPtt(pressed);
+  }
+
+  void _queueLegacy(Uint8List frame) {
+    _opusBatch.add((frame: frame, gap: 0, ptt: null));
+  }
+
   void _onAudioPacket(List<int> data) {
     if (data.length <= 3) return;
     final seq = data[0] | (data[1] << 8);
@@ -620,24 +711,43 @@ class PendantController extends ChangeNotifier {
         final gap = (seq - _lastAudioSeq! - 1) & 0xFFFF;
         if (gap < 200) lostPackets += gap;
         // Drop incomplete fragmented frame on packet loss
-        if (_fragBuf.isNotEmpty && frag > 0 && frag != opusBundleMarker) {
+        if (_fragBuf.isNotEmpty) {
           _fragBuf.clear();
           _lastFragIdx = -1;
-          _lastAudioSeq = seq;
-          return;
         }
       }
     }
     _lastAudioSeq = seq;
+    if (!_audioClock.isRunning) _audioClock.start();
     audioPackets++;
     if (audioPackets == 100 || audioPackets == 500 || audioPackets % 3000 == 0) {
       debugPrint('TeletineBLE rx=$audioPackets bundles=$audioBundles '
           'frames=$bundledFrames invalid=$invalidBundles lost=$lostPackets '
-          'decoded=$opusDecodedFrames errors=$opusDecodeErrors pcm=$decodedSamples');
+          'decoded=$opusDecodedFrames errors=$opusDecodeErrors pcm=$decodedSamples '
+          'kbps=${audioLink.kbps} backlog=${audioLink.backlog} '
+          'missing=${audioLink.missingFrames} coverage=${audioLink.coverage}');
+    }
+    if (frag == adaptiveBundleMarker) {
+      final packet = AdaptiveBundle.parse(data);
+      if (packet == null) {
+        invalidBundles++;
+        return;
+      }
+      final gap = audioLink.accept(packet);
+      if (gap == null) return;
+      if (_fragBuf.isNotEmpty) _queueLegacy(_fragBuf.takeBytes());
+      _lastFragIdx = -1;
+      audioBundles++;
+      bundledFrames += packet.frames.length;
+      if (packet.backlog >= 12 || gap > 0) unawaited(_setPriority(true));
+      for (var i = 0; i < packet.frames.length; i++) {
+        _opusBatch.add((frame: packet.frames[i], gap: i == 0 ? gap : 0, ptt: packet.ptt));
+      }
+      return;
     }
     if (frag == opusBundleMarker) {
       // A complete legacy frame may precede the first bundle.
-      if (_fragBuf.isNotEmpty) _opusBatch.add(_fragBuf.takeBytes());
+      if (_fragBuf.isNotEmpty) _queueLegacy(_fragBuf.takeBytes());
       _lastFragIdx = -1;
       final frames = decodeOpusBundle(data);
       if (frames == null) {
@@ -646,7 +756,7 @@ class PendantController extends ChangeNotifier {
       }
       audioBundles++;
       bundledFrames += frames.length;
-      _opusBatch.addAll(frames);
+      frames.forEach(_queueLegacy);
       return;
     }
     final payload = data.sublist(3);
@@ -655,7 +765,7 @@ class PendantController extends ChangeNotifier {
     // Omi BLE framing: frag == 0 starts a new Opus frame; frag > 0 continues the current frame
     if (frag == 0) {
       if (_fragBuf.isNotEmpty) {
-        _opusBatch.add(_fragBuf.takeBytes());
+        _queueLegacy(_fragBuf.takeBytes());
       }
       _fragBuf.add(payload);
       _lastFragIdx = 0;
@@ -676,16 +786,35 @@ class PendantController extends ChangeNotifier {
     // Flush a complete pending frame if no continuation fragment arrived within 15 ms
     final nowMs = DateTime.now().millisecondsSinceEpoch;
     if (_fragBuf.isNotEmpty && (nowMs - _lastFragMs) >= 15) {
-      _opusBatch.add(_fragBuf.takeBytes());
+      _queueLegacy(_fragBuf.takeBytes());
       _lastFragIdx = -1;
     }
     if (_opusBatch.isEmpty) return;
     _decodingBatch = true;
-    final batch = List<Uint8List>.from(_opusBatch);
+    final batch = _opusBatch.toList();
+    final link = audioLink;
     _opusBatch.clear();
     try {
-      final pcm = replayGate.filter(await _opus.decodeBatch(batch));
-      if (pcm.isNotEmpty) {
+      // Split at capture-time button edges, even when several seconds of
+      // buffered speech arrive after the physical button was released.
+      var start = 0;
+      while (start < batch.length) {
+        final first = batch[start];
+        var end = start + 1;
+        while (end < batch.length && batch[end].gap == 0 && batch[end].ptt == first.ptt) {
+          end++;
+        }
+        final frames = [for (var i = start; i < end; i++) batch[i].frame];
+        final pcm = replayGate.filter(await _opus.decodeBatch(frames));
+        if (link != audioLink) return;
+        start = end;
+        if (first.gap > 0) {
+          // A long outage only needs enough silence to close the VAD segment.
+          _speech.feedPcm16(Int16List(first.gap.clamp(1, 50) * 320));
+        }
+        final pressed = first.ptt;
+        if (pressed != null) _updatePtt(pressed);
+        if (pcm.isEmpty) continue;
         decodedSamples += pcm.length;
         onLabPcm?.call(pcm);
         final rms = computeRms(pcm);

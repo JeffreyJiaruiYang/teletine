@@ -19,7 +19,11 @@ typedef struct sensors {
  * @return 0 if successful, negative errno code if error
  */
 int transport_start();
-int broadcast_audio_packets(uint8_t *buffer, size_t size);
+void audio_set_ptt(bool pressed);
+bool audio_ptt(void);
+uint16_t audio_session(void);
+uint8_t audio_target_kbps(void);
+int broadcast_audio_packets(uint8_t *buffer, size_t size, uint16_t frame, uint8_t kbps, uint16_t session);
 struct bt_conn *get_current_connection();
 int bt_on();
 int bt_off();
