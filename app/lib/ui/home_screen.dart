@@ -19,7 +19,6 @@ import 'blobmoji.dart';
 import 'device_page.dart';
 import 'item_editor_sheet.dart';
 import 'mascot.dart';
-import 'review_chat_page.dart';
 import 'ring_calendar.dart';
 import 'settings_sheet.dart';
 
@@ -67,11 +66,43 @@ class _HomeScreenState extends State<HomeScreen> {
   String? _playing;
   bool _denoisePlayback = true;
   bool _preparingPlayback = false;
+  bool _compliancePromptShown = false;
 
   @override
   void initState() {
     super.initState();
     widget.controller.addListener(_onChanged);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _maybeShowComplianceNotice());
+  }
+
+  void _maybeShowComplianceNotice() {
+    if (!mounted || _compliancePromptShown) return;
+    final c = widget.controller;
+    if (c.settings.complianceAck) return;
+    _compliancePromptShown = true;
+    showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => AlertDialog(
+        title: const Text('隐私与合法使用告知'),
+        content: const Text(
+          'Teletine 是您的个人随身语音备忘与灵感助手：\n\n'
+          '1. 声音与转写全部在本机离线处理与存储，原始音频永不上传云端；外接公网模型接口强制使用 HTTPS (TLS) 加密传输。\n'
+          '2. 录入声纹后，系统默认仅保留符合您声纹的机主原声片段。\n'
+          '3. 请尊重他人隐私：在与他人交谈、会议或受限场所使用时，请遵守当地法律法规并提前告知对方，或随时通过吊坠按键一键关机。',
+          style: TextStyle(fontSize: 13.5, height: 1.5),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () {
+              Navigator.pop(ctx);
+              c.updateSettings(c.settings.copyWith(complianceAck: true));
+            },
+            child: const Text('我已了解并遵守', style: TextStyle(fontWeight: FontWeight.w700)),
+          ),
+        ],
+      ),
+    );
   }
 
   Future<void> _togglePlay(String rawPath) async {
@@ -107,7 +138,9 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   void _onChanged() {
-    if (mounted) setState(() {});
+    if (!mounted) return;
+    setState(() {});
+    _maybeShowComplianceNotice();
   }
 
   @override
@@ -152,6 +185,9 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   void _openEditor(RingItem item, PaperPalette pal) {
+    final c = widget.controller;
+    final linkedLog = c.linkedCompletionLogFor(item);
+    final linkedTask = c.linkedTaskFor(item);
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
@@ -159,7 +195,17 @@ class _HomeScreenState extends State<HomeScreen> {
       builder: (_) => ItemEditorSheet(
         item: item,
         palette: pal,
-        onSave: (text, kind, when, repeat) => widget.controller.editItem(
+        linkedLog: linkedLog,
+        linkedTaskTitle: linkedTask?.text,
+        onUndoDone: (item.kind == 'task' && item.doneNow())
+            ? () => c.undoTaskCompletion(item)
+            : (linkedTask != null && linkedTask.doneNow())
+                ? () => c.undoTaskCompletion(linkedTask)
+                : null,
+        onSaveLinkedLog: linkedLog == null
+            ? null
+            : (txt) => c.updateLinkedLogText(linkedLog, txt),
+        onSave: (text, kind, when, repeat) => c.editItem(
           item,
           text: text,
           kind: kind,
@@ -286,6 +332,8 @@ class _HomeScreenState extends State<HomeScreen> {
                               ),
                             ),
 
+                          if (c.pendingCompletions.isNotEmpty)
+                            _buildPendingReviewBanner(c, pal),
                           if (c.downloadingModels ||
                               c.modelError != null ||
                               (c.modelPaths != null && !c.modelPaths!.asrReady))
@@ -433,16 +481,14 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
           ),
           IconButton(
-            tooltip: '和 AI 复盘',
+            tooltip: '搜索与 AI 对话',
             onPressed: () => Navigator.of(context).push(MaterialPageRoute<void>(
-              builder: (_) => ReviewChatPage(controller: c),
-            )),
-            icon: Icon(Icons.auto_awesome_rounded, color: pal.accent, size: 22),
-          ),
-          IconButton(
-            tooltip: '搜索全部记录',
-            onPressed: () => Navigator.of(context).push(MaterialPageRoute<void>(
-              builder: (_) => SearchPage(store: c.db, palette: pal, mine: c.settings.trMine),
+              builder: (_) => SearchPage(
+                store: c.db,
+                palette: pal,
+                controller: c,
+                speaker: c.settings.trSpeaker,
+              ),
             )),
             icon: Icon(Icons.search_rounded, color: pal.ink, size: 25),
           ),
@@ -451,6 +497,71 @@ class _HomeScreenState extends State<HomeScreen> {
             padding: EdgeInsets.zero,
             onPressed: () => _openSettings(pal),
             icon: Icon(Icons.settings_rounded, color: pal.ink, size: 23),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildPendingReviewBanner(PendantController c, PaperPalette pal) {
+    final p = c.pendingCompletions.first;
+    final task = c.items.where((i) => i.id == p.taskId).firstOrNull;
+    if (task == null) return const SizedBox.shrink();
+    final extra = c.pendingCompletions.length > 1
+        ? '（共 ${c.pendingCompletions.length} 条待确认）'
+        : '';
+    return Container(
+      margin: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+      padding: const EdgeInsets.fromLTRB(13, 10, 11, 10),
+      decoration: BoxDecoration(
+        color: pal.card,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: pal.accent.withValues(alpha: 0.45)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            '${p.hhmm} 你提到「${p.logText}」，是把「${task.text}」搞定了吗？$extra',
+            style: pal.serifStyle(size: 13.5, height: 1.45),
+          ),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              GestureDetector(
+                onTap: () async {
+                  await c.confirmPendingCompletion(p);
+                  if (mounted) setState(() => _completions++);
+                },
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+                  decoration: BoxDecoration(
+                    color: pal.accent,
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Text(
+                    '✓ 是的，完成了',
+                    style: pal.serifStyle(size: 12, color: pal.card, weight: FontWeight.w700),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              GestureDetector(
+                onTap: () => c.dismissPendingCompletion(p.id),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 5),
+                  decoration: BoxDecoration(
+                    color: pal.paper,
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: pal.line),
+                  ),
+                  child: Text(
+                    '不是这件',
+                    style: pal.serifStyle(size: 12, color: pal.muted),
+                  ),
+                ),
+              ),
+            ],
           ),
         ],
       ),
@@ -583,7 +694,7 @@ class _HomeScreenState extends State<HomeScreen> {
     final cat = companion.value.preset == bingbingIndex;
     final h = c.heard;
     final label = h.isDefault
-        ? '说「欧米欧米」'
+        ? '说「${c.settings.primaryWakeWord}」'
         : h.rejected
         ? '声纹未匹配'
         : h.text;
@@ -1023,6 +1134,49 @@ class _HomeScreenState extends State<HomeScreen> {
               ],
             ),
           ),
+          if (!fin)
+            for (final p in c.pendingCompletions.where((x) => x.taskId == i.id).take(1))
+              Container(
+                margin: const EdgeInsets.only(top: 6),
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                decoration: BoxDecoration(
+                  color: pal.accentSoft,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: pal.accent.withValues(alpha: 0.35)),
+                ),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        '💬 ${p.hhmm} 提到「${p.logText}」，标为完成？',
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: pal.serifStyle(size: 12, color: pal.ink),
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    GestureDetector(
+                      onTap: () async {
+                        await c.confirmPendingCompletion(p);
+                        if (mounted) setState(() => _completions++);
+                      },
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                        decoration: BoxDecoration(
+                          color: pal.accent,
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: Text('确认', style: pal.serifStyle(size: 11.5, color: pal.card, weight: FontWeight.w700)),
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    GestureDetector(
+                      onTap: () => c.dismissPendingCompletion(p.id),
+                      child: Text('忽略', style: pal.serifStyle(size: 11.5, color: pal.muted)),
+                    ),
+                  ],
+                ),
+              ),
         ],
       ),
       onEdit: () => _openEditor(i, pal),
@@ -1168,7 +1322,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
   Widget _buildTranscriptList(PendantController c, PaperPalette pal) {
     final lite = c.settings.trLite;
-    final mine = c.settings.trMine;
+    final spk = c.settings.trSpeaker;
 
     bool meaningful(TranscriptLine t) {
       if (t.dropReason != null && t.dropReason!.isNotEmpty) return false;
@@ -1180,11 +1334,12 @@ class _HomeScreenState extends State<HomeScreen> {
     }
 
     final shown = c.transcripts
-        .where(
-          (t) =>
-              (!lite || meaningful(t)) &&
-              (!mine || (t.me && t.dropReason == null)),
-        )
+        .where((t) {
+          if (lite && !meaningful(t)) return false;
+          if (spk == 'me') return t.me && t.dropReason == null;
+          if (spk == 'others') return !t.me && t.dropReason == null;
+          return true;
+        })
         .toList()
         .reversed
         .toList();
@@ -1198,7 +1353,7 @@ class _HomeScreenState extends State<HomeScreen> {
             children: [
               Expanded(
                 child: Wrap(
-                  spacing: 12,
+                  spacing: 10,
                   runSpacing: 6,
                   crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
@@ -1209,20 +1364,81 @@ class _HomeScreenState extends State<HomeScreen> {
                       onTap: () =>
                           c.updateSettings(c.settings.copyWith(trLite: !lite)),
                     ),
-                    _miniCheck(
-                      label: '只看自己',
-                      value: mine,
-                      pal: pal,
-                      onTap: () =>
-                          c.updateSettings(c.settings.copyWith(trMine: !mine)),
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        for (final opt in const [
+                          ('all', '全部'),
+                          ('me', '自己'),
+                          ('others', '别人'),
+                        ])
+                          GestureDetector(
+                            onTap: () => c.updateSettings(
+                              c.settings.copyWith(trSpeaker: opt.$1),
+                            ),
+                            behavior: HitTestBehavior.opaque,
+                            child: Container(
+                              margin: const EdgeInsets.only(right: 4),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 7,
+                                vertical: 2,
+                              ),
+                              decoration: BoxDecoration(
+                                color: spk == opt.$1 ? pal.accentSoft : pal.card,
+                                border: Border.all(
+                                  color: spk == opt.$1 ? pal.accent : pal.line,
+                                ),
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                              child: Text(
+                                opt.$2,
+                                style: pal.typeStyle(
+                                  size: 10.5,
+                                  color: spk == opt.$1 ? pal.accent : pal.muted,
+                                ),
+                              ),
+                            ),
+                          ),
+                      ],
                     ),
                     _miniCheck(
                       label: '保存录音',
                       value: c.settings.keepAudio,
                       pal: pal,
-                      onTap: () => c.updateSettings(
-                        c.settings.copyWith(keepAudio: !c.settings.keepAudio),
-                      ),
+                      onTap: () async {
+                        if (c.settings.keepAudio) {
+                          await c.updateSettings(c.settings.copyWith(keepAudio: false));
+                          return;
+                        }
+                        final ok = await showDialog<bool>(
+                          context: context,
+                          builder: (ctx) => AlertDialog(
+                            title: const Text('开启本机录音保留？'),
+                            content: Text(
+                              '开启后仅在本机私有目录保留符合您声纹的机主原声片段（他人语音不保存原声），默认 ${c.settings.keepAudioDays} 天后自动删除，绝不上传云端。\n\n'
+                              '${c.voiceEnrolled ? '' : '提示：您尚未录入声纹，建议先录入声纹以便自动过滤旁人声音。\n\n'}'
+                              '请遵守当地法律法规，在与他人交谈或私密场所提前告知或随时关闭录音。',
+                              style: const TextStyle(fontSize: 13.5, height: 1.5),
+                            ),
+                            actions: [
+                              TextButton(
+                                onPressed: () => Navigator.pop(ctx, false),
+                                child: const Text('暂不开启'),
+                              ),
+                              TextButton(
+                                onPressed: () => Navigator.pop(ctx, true),
+                                child: Text(
+                                  '已知晓并开启',
+                                  style: TextStyle(color: pal.accent, fontWeight: FontWeight.w700),
+                                ),
+                              ),
+                            ],
+                          ),
+                        );
+                        if (ok == true) {
+                          await c.updateSettings(c.settings.copyWith(keepAudio: true));
+                        }
+                      },
                     ),
                     if (c.settings.keepAudio)
                       GestureDetector(
@@ -1339,30 +1555,36 @@ class _HomeScreenState extends State<HomeScreen> {
                             ),
                           ),
                           Expanded(
-                            child: Text.rich(
-                              TextSpan(
-                                style: pal.serifStyle(
-                                  size: 14,
-                                  color: isOther ? pal.muted : pal.ink,
-                                ),
-                                children: [
-                                  if (primaryBlobForLine(t) case final blob?)
-                                    WidgetSpan(
-                                      alignment: PlaceholderAlignment.middle,
-                                      child: Padding(
-                                        padding: const EdgeInsets.only(
-                                          right: 5,
+                            child: GestureDetector(
+                              behavior: HitTestBehavior.opaque,
+                              onTap: t.dropReason == null
+                                  ? () => _showSpeakerCorrectionSheet(t, pal)
+                                  : null,
+                              child: Text.rich(
+                                TextSpan(
+                                  style: pal.serifStyle(
+                                    size: 14,
+                                    color: isOther ? pal.muted : pal.ink,
+                                  ),
+                                  children: [
+                                    if (primaryBlobForLine(t) case final blob?)
+                                      WidgetSpan(
+                                        alignment: PlaceholderAlignment.middle,
+                                        child: Padding(
+                                          padding: const EdgeInsets.only(
+                                            right: 5,
+                                          ),
+                                          child: BlobmojiIcon(blob, size: 17),
                                         ),
-                                        child: BlobmojiIcon(blob, size: 17),
                                       ),
-                                    ),
-                                  TextSpan(text: t.text),
-                                  if (why.isNotEmpty || sc.isNotEmpty)
-                                    TextSpan(
-                                      text: '  $why$sc',
-                                      style: pal.typeStyle(size: 10.5),
-                                    ),
-                                ],
+                                    TextSpan(text: t.text),
+                                    if (why.isNotEmpty || sc.isNotEmpty)
+                                      TextSpan(
+                                        text: '  $why$sc',
+                                        style: pal.typeStyle(size: 10.5),
+                                      ),
+                                  ],
+                                ),
                               ),
                             ),
                           ),
@@ -1630,6 +1852,126 @@ class _HomeScreenState extends State<HomeScreen> {
     ),
   );
 
+  void _showSpeakerCorrectionSheet(TranscriptLine t, PaperPalette pal) {
+    final c = widget.controller;
+    final hasWav = t.audioPath != null && File(t.audioPath!).existsSync();
+    final scoreText = t.score == null
+        ? '未打分（短句/按键）'
+        : '声纹得分 ${t.score!.toStringAsFixed(2)} · 当前门槛 ${c.settings.speakerThreshold.toStringAsFixed(2)}';
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: pal.paper,
+      showDragHandle: true,
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(18, 4, 18, 20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                '说话人标记：${t.me ? '我' : '别人'}',
+                style: pal.headStyle(size: 17),
+              ),
+              const SizedBox(height: 4),
+              Text(scoreText, style: pal.typeStyle(size: 11.5, color: pal.muted)),
+              const SizedBox(height: 8),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(11),
+                decoration: BoxDecoration(
+                  color: pal.card,
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: pal.line),
+                ),
+                child: Text(t.text, style: pal.serifStyle(size: 14)),
+              ),
+              const SizedBox(height: 14),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  if (!t.me) ...[
+                    HairlineButton(
+                      label: hasWav ? '其实是我（并强化声纹）' : '其实是我',
+                      palette: pal,
+                      filled: true,
+                      compact: true,
+                      onPressed: () async {
+                        Navigator.pop(ctx);
+                        await c.correctTranscriptSpeaker(
+                          t,
+                          isMe: true,
+                          reinforceVoiceprint: hasWav,
+                        );
+                        if (mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                              content: Text(hasWav ? '已改标为「我」并加入声纹模板' : '已改标为「我」'),
+                              duration: const Duration(seconds: 2),
+                            ),
+                          );
+                        }
+                      },
+                    ),
+                    if (hasWav)
+                      HairlineButton(
+                        label: '仅改标为「我」',
+                        palette: pal,
+                        secondary: true,
+                        compact: true,
+                        onPressed: () async {
+                          Navigator.pop(ctx);
+                          await c.correctTranscriptSpeaker(
+                            t,
+                            isMe: true,
+                            reinforceVoiceprint: false,
+                          );
+                        },
+                      ),
+                  ] else ...[
+                    HairlineButton(
+                      label: '其实不是我（改为别人）',
+                      palette: pal,
+                      secondary: true,
+                      compact: true,
+                      onPressed: () async {
+                        Navigator.pop(ctx);
+                        await c.correctTranscriptSpeaker(t, isMe: false);
+                        if (mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(
+                              content: Text('已改标为「别人」'),
+                              duration: Duration(seconds: 1),
+                            ),
+                          );
+                        }
+                      },
+                    ),
+                    if (hasWav && c.speakerModelAvailable)
+                      HairlineButton(
+                        label: '把这句原声加入声纹模板',
+                        palette: pal,
+                        compact: true,
+                        onPressed: () async {
+                          Navigator.pop(ctx);
+                          await c.correctTranscriptSpeaker(
+                            t,
+                            isMe: true,
+                            reinforceVoiceprint: true,
+                          );
+                        },
+                      ),
+                  ],
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   // ---------------- Bottom Strip 1: Voiceprint ----------------
   Widget _buildVoiceprintStrip(PendantController c, PaperPalette pal) {
     String status;
@@ -1638,11 +1980,13 @@ class _HomeScreenState extends State<HomeScreen> {
     } else if (!c.settings.voiceCheckEnabled) {
       status = '声纹比对：关闭（谁说都算）';
     } else if (!c.speakerModelAvailable) {
-      status = '声纹：未安装 CAM++ 模型';
+      status = '声纹：未安装 ERes2Net / CAM++ 模型';
+    } else if (c.voiceprintMismatch) {
+      status = '声纹：已升级 ${c.speakerModelLabel}，请重新录入';
     } else if (c.voiceEnrolled) {
-      status = '声纹：已录入 ✓（只认你）';
+      status = '声纹：${c.speakerModelLabel} ✓（${c.voiceSampleCount} 样本 · 门槛 ${c.settings.speakerThreshold.toStringAsFixed(2)}）';
     } else {
-      status = '声纹：未录入（谁说都算）';
+      status = '声纹：未录入（${c.speakerModelLabel} 就绪）';
     }
 
     return Container(
@@ -1655,19 +1999,39 @@ class _HomeScreenState extends State<HomeScreen> {
           Expanded(
             child: Text(
               status,
-              style: pal.typeStyle(size: 11.5, letterSpacing: 0.3),
+              style: pal.typeStyle(
+                size: 11.5,
+                letterSpacing: 0.2,
+                color: c.voiceprintMismatch ? pal.accent : pal.muted,
+              ),
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
             ),
           ),
           const SizedBox(width: 8),
-          if (c.settings.voiceCheckEnabled)
+          if (c.settings.voiceCheckEnabled) ...[
+            if (c.voiceEnrolled && !c.voiceprintMismatch) ...[
+              HairlineButton(
+                label: '补录',
+                palette: pal,
+                secondary: true,
+                compact: true,
+                onPressed: c.enrollingVoice
+                    ? null
+                    : () => c.startVoiceEnroll(append: true),
+              ),
+              const SizedBox(width: 6),
+            ],
             HairlineButton(
-              label: c.voiceEnrolled ? '重新录入' : '录入我的声音',
+              label: c.voiceEnrolled ? '重录' : '录入声纹',
               palette: pal,
               compact: true,
-              onPressed: c.enrollingVoice ? null : c.startVoiceEnroll,
+              filled: c.voiceprintMismatch,
+              onPressed: c.enrollingVoice
+                  ? null
+                  : () => c.startVoiceEnroll(append: false),
             ),
+          ],
         ],
       ),
     );

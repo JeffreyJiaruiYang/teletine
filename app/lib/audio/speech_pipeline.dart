@@ -14,17 +14,100 @@ import 'playback_denoiser.dart';
 
 const int kSpeechSampleRate = 16000;
 const int kVadWindowSize = 512;
+const int kVadPreRollSamples = 4000; // 250 ms pre-roll so VAD never clips the first syllable
+const int kMaxVoiceTemplates = 16;
+const double kDiarMinSecs = 3.0; // Only run speaker diarization on segments >= 3.0 s
 
-/// Wake word regex matching `client/organizer.py` (`欧米欧米` anywhere, or leading `欧米`/`omi`).
-final RegExp _oneWake = RegExp(
+class DiarTurn {
+  const DiarTurn({
+    required this.start,
+    required this.end,
+    required this.speaker,
+  });
+
+  final double start;
+  final double end;
+  final int speaker;
+}
+
+/// Cleans and merges raw pyannote speaker diarization turns into stable non-overlapping runs.
+/// Returns `null` when fewer than 2 distinct speakers remain (no split needed).
+List<DiarTurn>? mergeSpeakerTurns(List<DiarTurn> rawTurns, double durationSecs) {
+  if (rawTurns.length < 2 || durationSecs < kDiarMinSecs) return null;
+
+  // Drop brief backchannels (< 1.0 s) that overlap >= 50% with another speaker's longer turn
+  final filtered = <DiarTurn>[];
+  for (final t in rawTurns) {
+    final len = t.end - t.start;
+    var buriedBackchannel = false;
+    if (len < 1.0) {
+      for (final other in rawTurns) {
+        if (other.speaker == t.speaker) continue;
+        final otherLen = other.end - other.start;
+        final overlap = math.min(t.end, other.end) - math.max(t.start, other.start);
+        if (otherLen > len && overlap >= 0.5 * len) {
+          buriedBackchannel = true;
+          break;
+        }
+      }
+    }
+    if (!buriedBackchannel) filtered.add(t);
+  }
+
+  final spkSet1 = {for (final t in filtered) t.speaker};
+  if (spkSet1.length < 2) return null;
+
+  // Rasterize onto a 0.1 s grid; overlapping regions belong to the later speaker
+  final n = (durationSecs * 10).floor() + 1;
+  final grid = List<int>.filled(n, -1);
+  for (final t in filtered) {
+    final a = (t.start * 10).floor().clamp(0, n - 1);
+    final b = math.min(n, (t.end * 10).floor() + 1);
+    for (var i = a; i < b; i++) {
+      grid[i] = t.speaker;
+    }
+  }
+
+  // Merge runs of the same speaker separated by <= 0.7 s (7 grid cells)
+  final runs = <List<int>>[];
+  for (var i = 0; i < n; i++) {
+    final s = grid[i];
+    if (s < 0) continue;
+    if (runs.isNotEmpty && runs.last[2] == s && i - runs.last[1] <= 7) {
+      runs.last[1] = i + 1;
+    } else {
+      runs.add([i, i + 1, s]);
+    }
+  }
+
+  // Drop tiny fragments shorter than 0.4 s (4 grid cells)
+  final cleanRuns = [
+    for (final r in runs)
+      if (r[1] - r[0] >= 4) r,
+  ];
+  final spkSet2 = {for (final r in cleanRuns) r[2]};
+  if (spkSet2.length < 2) return null;
+
+  return [
+    for (final r in cleanRuns)
+      DiarTurn(
+        start: math.max(0.0, r[0] / 10.0 - 0.1),
+        end: math.min(durationSecs, r[1] / 10.0 + 0.1),
+        speaker: r[2],
+      ),
+  ];
+}
+
+/// Legacy Omi/欧米 wake regexes kept when the user explicitly includes `欧米` or `omi`.
+final RegExp _legacyOneWake = RegExp(
   r'(?:(?:欧|歐|偶|噢|哦|鸥|呕|殴)\s*米|o\s*-?\s*m\s*i)',
   caseSensitive: false,
 );
-final RegExp _doubleWake = RegExp(
+final RegExp _legacyDoubleWake = RegExp(
   r'(?:(?:欧|歐|偶|噢|哦|鸥|呕|殴)\s*米|o\s*-?\s*m\s*i)[\s,，、.。!！]*(?:(?:欧|歐|偶|噢|哦|鸥|呕|殴)\s*米|o\s*-?\s*m\s*i)',
   caseSensitive: false,
 );
-final RegExp _wakeAtStart = RegExp(
+final RegExp _legacyWakeAtStart = RegExp(
   r'^[\s,，、.。!！]*(?:(?:欧|歐|偶|噢|哦|鸥|呕|殴)\s*米|o\s*-?\s*m\s*i)',
   caseSensitive: false,
 );
@@ -33,16 +116,99 @@ final RegExp _hallucination = RegExp(
   caseSensitive: false,
 );
 
-String? extractAfterWake(String text) {
-  Match? last;
-  for (final m in _doubleWake.allMatches(text)) {
-    last = m;
+const Map<String, String> _wakeHomophones = {
+  '帮': '[帮把给]',
+  '我': '[我偶哦]',
+  '记': '[记寄计纪际]',
+  '一': '[一已以]',
+  '下': '[下夏吓]',
+  '小': '[小肖晓]',
+  '鱼': '[鱼余于渔玉]',
+  '干': '[干甘肝感杆]',
+  '苏': '[苏速素酥]',
+  '打': '[打达大答]',
+  '饼': '[饼丙并]',
+  '提': '[提替踢题]',
+  '米': '[米迷咪]',
+  '欧': '[欧歐偶噢哦鸥呕殴]',
+  '嘿': '[嘿黑嗨]',
+};
+
+class WakeWordMatcher {
+  WakeWordMatcher(String rawSpec) {
+    final phrases = rawSpec
+        .split(RegExp(r'[,，、;\n；]+'))
+        .map((e) => e.trim())
+        .where((e) => e.isNotEmpty)
+        .toList();
+    if (phrases.isEmpty) phrases.add('帮我记一下');
+    for (final phrase in phrases) {
+      final lower = phrase.toLowerCase();
+      if (lower.contains('欧米') || lower.contains('omi')) {
+        _useLegacyOmi = true;
+        continue;
+      }
+      if (phrase.contains('帮我记一下') || phrase == '记一下') {
+        _patterns.add(
+          RegExp(
+            phrase.startsWith('帮我')
+                ? r'(?:[帮给把]\s*[我偶]?\s*)?[记寄计纪](?:录)?\s*(?:一\s*)?[下着]'
+                : r'[记寄计纪](?:录)?\s*(?:一\s*)?[下着]',
+            caseSensitive: false,
+          ),
+        );
+        continue;
+      }
+      final sb = StringBuffer();
+      final chars = phrase.runes.map(String.fromCharCode).toList();
+      for (var i = 0; i < chars.length; i++) {
+        if (i > 0) sb.write(r'[\s,，、.。]*');
+        final ch = chars[i];
+        sb.write(_wakeHomophones[ch] ?? RegExp.escape(ch));
+      }
+      _patterns.add(RegExp(sb.toString(), caseSensitive: false));
+    }
   }
-  last ??= _wakeAtStart.firstMatch(text);
-  if (last == null) return null;
-  var rest = text.substring(last.end);
-  rest = rest.replaceFirst(RegExp(r'^[ ，,。.：:、！!？?]+'), '');
-  return rest;
+
+  final List<RegExp> _patterns = [];
+  bool _useLegacyOmi = false;
+
+  bool hasMatch(String text) {
+    if (_useLegacyOmi && _legacyOneWake.hasMatch(text)) return true;
+    for (final p in _patterns) {
+      if (p.hasMatch(text)) return true;
+    }
+    return false;
+  }
+
+  String? extractAfterWake(String text) {
+    Match? best;
+    for (final p in _patterns) {
+      for (final m in p.allMatches(text)) {
+        if (best == null || m.end > best.end) best = m;
+      }
+    }
+    if (_useLegacyOmi) {
+      Match? leg;
+      for (final m in _legacyDoubleWake.allMatches(text)) {
+        leg = m;
+      }
+      leg ??= _legacyWakeAtStart.firstMatch(text);
+      if (leg != null && (best == null || leg.end > best.end)) {
+        best = leg;
+      }
+    }
+    if (best == null) return null;
+    var rest = text.substring(best.end);
+    rest = rest.replaceFirst(RegExp(r'^[ ，,。.：:、！!？?]+'), '');
+    return rest;
+  }
+}
+
+WakeWordMatcher _defaultWakeMatcher = WakeWordMatcher('帮我记一下');
+
+String? extractAfterWake(String text, {WakeWordMatcher? matcher}) {
+  return (matcher ?? _defaultWakeMatcher).extractAfterWake(text);
 }
 
 class SpeechEvent {
@@ -69,6 +235,8 @@ class SpeechPipeline {
     required ModelPaths paths,
     required String voiceprintPath,
     required bool voiceCheckEnabled,
+    double speakerThreshold = 0.38,
+    String wakeWords = '帮我记一下',
     String? audioDir,
     bool keepAudio = false,
   }) async {
@@ -94,11 +262,15 @@ class SpeechPipeline {
       'senseVoiceModel': paths.senseVoiceModel,
       'senseVoiceTokens': paths.senseVoiceTokens,
       'speakerModel': paths.speakerModel,
+      'speakerModelKind': paths.speakerModelKind,
+      'diarizationModel': paths.diarizationModel,
       'denoiserModel': paths.denoiserModel,
       'audioTagModel': paths.audioTagModel,
       'audioTagLabels': paths.audioTagLabels,
       'voiceprintPath': voiceprintPath,
       'voiceCheckEnabled': voiceCheckEnabled,
+      'speakerThreshold': speakerThreshold,
+      'wakeWords': wakeWords,
       'audioDir': audioDir,
       'keepAudio': keepAudio,
     });
@@ -125,16 +297,34 @@ class SpeechPipeline {
     _workerPort?.send({'cmd': 'voiceCheck', 'enabled': enabled});
   }
 
+  void setSpeakerThreshold(double threshold) {
+    _workerPort?.send({'cmd': 'speakerThreshold', 'value': threshold});
+  }
+
+  void setWakeWords(String wakeWords) {
+    _workerPort?.send({'cmd': 'wakeWords', 'value': wakeWords});
+  }
+
   void setKeepAudio(bool keep) {
     _workerPort?.send({'cmd': 'keepAudio', 'enabled': keep});
   }
 
-  void enrollVoiceprint(Int16List pcm) {
+  void enrollVoiceprint(Int16List pcm, {bool append = false}) {
     if (!_running || _workerPort == null) return;
     _workerPort!.send({
       'cmd': 'enroll',
+      'append': append,
       'data': TransferableTypedData.fromList([pcm.buffer.asUint8List(pcm.offsetInBytes, pcm.lengthInBytes)]),
     });
+  }
+
+  void addVoiceSampleFromWav(String wavPath) {
+    if (!_running || _workerPort == null) return;
+    _workerPort!.send({'cmd': 'addSampleWav', 'path': wavPath});
+  }
+
+  void clearVoiceprint() {
+    _workerPort?.send({'cmd': 'clearVoiceprint'});
   }
 
   Future<void> stop() async {
@@ -170,11 +360,15 @@ void _workerMain(Map<String, dynamic> init) {
     senseVoiceModel: init['senseVoiceModel'] as String,
     senseVoiceTokens: init['senseVoiceTokens'] as String,
     speakerModel: init['speakerModel'] as String?,
+    speakerModelKind: init['speakerModelKind'] as String?,
+    diarizationModel: init['diarizationModel'] as String?,
     denoiserModel: init['denoiserModel'] as String?,
     audioTagModel: init['audioTagModel'] as String?,
     audioTagLabels: init['audioTagLabels'] as String?,
     voiceprintPath: init['voiceprintPath'] as String,
     voiceCheckEnabled: init['voiceCheckEnabled'] as bool? ?? true,
+    speakerThreshold: (init['speakerThreshold'] as num?)?.toDouble() ?? 0.38,
+    wakeWords: init['wakeWords'] as String? ?? '帮我记一下',
   )
     ..audioDir = init['audioDir'] as String?
     ..keepAudio = init['keepAudio'] as bool? ?? false;
@@ -184,7 +378,11 @@ void _workerMain(Map<String, dynamic> init) {
     reply.send({
       '_type': 'ready',
       'speakerAvailable': worker.speakerAvailable,
+      'speakerModelKind': worker.speakerModelKind,
+      'diarizationAvailable': worker.diarizationAvailable,
       'enrolled': worker.isEnrolled,
+      'voiceSamples': worker.voiceSampleCount,
+      'voiceMismatch': worker.voiceprintMismatch,
     });
   } catch (e) {
     reply.send({'_type': 'error', 'message': '离线语音引擎初始化失败：$e'});
@@ -203,13 +401,24 @@ void _workerMain(Map<String, dynamic> init) {
       worker.onPtt(msg['down'] as bool? ?? false);
     } else if (cmd == 'voiceCheck') {
       worker.voiceCheckEnabled = msg['enabled'] as bool? ?? true;
+    } else if (cmd == 'speakerThreshold') {
+      final v = (msg['value'] as num?)?.toDouble();
+      if (v != null) worker.speakerThreshold = v.clamp(0.22, 0.62).toDouble();
+    } else if (cmd == 'wakeWords') {
+      final w = msg['value'] as String?;
+      if (w != null) worker.setWakeWords(w);
     } else if (cmd == 'keepAudio') {
       worker.keepAudio = msg['enabled'] as bool? ?? false;
     } else if (cmd == 'enroll') {
       final ttd = msg['data'] as TransferableTypedData;
       final bytes = ttd.materialize().asUint8List();
       final pcm = bytes.buffer.asInt16List(bytes.offsetInBytes, bytes.lengthInBytes ~/ 2);
-      worker.enroll(pcm);
+      worker.enroll(pcm, append: msg['append'] as bool? ?? false);
+    } else if (cmd == 'addSampleWav') {
+      final path = msg['path'] as String?;
+      if (path != null) worker.addSampleFromWav(path);
+    } else if (cmd == 'clearVoiceprint') {
+      worker.clearVoiceprint();
     } else if (cmd == 'stop') {
       worker.dispose();
       inbox.close();
@@ -220,15 +429,18 @@ void _workerMain(Map<String, dynamic> init) {
 class _ActiveCmd {
   _ActiveCmd({
     required this.parts,
-    required this.audio,
+    required this.spkAudio,
     required this.startT,
     required this.lastT,
+    required this.wakePassedMe,
   });
 
   final List<String> parts;
-  final List<Float32List> audio;
+  /// Clean non-AGC high-pass-only audio chunks for accurate speaker verification
+  final List<Float32List> spkAudio;
   final double startT;
   double lastT;
+  bool wakePassedMe;
 }
 
 class _SpeechWorker {
@@ -238,32 +450,44 @@ class _SpeechWorker {
     required this.senseVoiceModel,
     required this.senseVoiceTokens,
     required this.speakerModel,
+    required this.speakerModelKind,
+    required this.diarizationModel,
     required this.denoiserModel,
     required this.audioTagModel,
     required this.audioTagLabels,
     required this.voiceprintPath,
     required this.voiceCheckEnabled,
-  });
+    required this.speakerThreshold,
+    required String wakeWords,
+  }) : _wake = WakeWordMatcher(wakeWords);
 
   final SendPort reply;
   final String sileroVadPath;
   final String senseVoiceModel;
   final String senseVoiceTokens;
   final String? speakerModel;
+  final String? speakerModelKind;
+  final String? diarizationModel;
   final String? denoiserModel;
   final String? audioTagModel;
   final String? audioTagLabels;
   final String voiceprintPath;
   bool voiceCheckEnabled;
+  double speakerThreshold;
+  WakeWordMatcher _wake;
   String? audioDir;
   bool keepAudio = false;
   int _audioSeq = 0;
 
-  /// 把一句话的音频存成 16 kHz 单声道 16 位原声 wav，同时在旁路生成 GTCRN 降噪后的 `.clean.wav` 供回放；
-  /// 严禁影响转写 / VAD / 声纹链路。没开或失败返回 null。
-  String? _saveWav(Float32List? audio) {
+  void setWakeWords(String raw) {
+    _wake = WakeWordMatcher(raw);
+  }
+
+  /// 把符合声纹的机主语音存成 16 kHz 单声道 16 位原声 wav，同时在旁路生成 GTCRN 降噪后的 `.clean.wav` 供回放；
+  /// 隐私合规：非机主语音（isMe == false）默认绝不落盘原声 wav。没开或失败返回 null。
+  String? _saveWav(Float32List? audio, {required bool isMe}) {
     final dir = audioDir;
-    if (!keepAudio || dir == null || audio == null || audio.isEmpty) return null;
+    if (!keepAudio || !isMe || dir == null || audio == null || audio.isEmpty) return null;
     try {
       final now = DateTime.now();
       String two(int v) => v.toString().padLeft(2, '0');
@@ -295,22 +519,28 @@ class _SpeechWorker {
   sherpa.VoiceActivityDetector? _vad;
   sherpa.OfflineRecognizer? _asr;
   sherpa.SpeakerEmbeddingExtractor? _speaker;
+  sherpa.OfflineSpeakerDiarization? _diarizer;
   sherpa.OfflineSpeechDenoiser? _denoiser;
   sherpa.AudioTagging? _tagger;
   Float32List? _meVec;
+  final List<Float32List> _meSamples = [];
+  bool _voiceprintMismatch = false;
+  double _lastConfirmedMeAt = -999.0;
 
   final _hp = HighPassFilter();
   final _agc = SmoothAgc();
 
   // Accumulate float32 samples into 512-sample windows for Silero VAD
   final List<double> _vadPending = [];
-  // Parallel clean high-pass-only ring buffer (35 s) aligned to VAD sample index for clean WAV playback
+  // Parallel clean high-pass-only ring buffer & AGC ring buffer (35 s) aligned to VAD sample index
   static const int _rawRingCap = kSpeechSampleRate * 35;
   final Float32List _rawRing = Float32List(_rawRingCap);
+  final Float32List _agcRing = Float32List(_rawRingCap);
   final List<double> _rawPending = [];
   int _vadSampleCursor = 0;
+  int _lastVadEndSample = 0;
 
-  // Push-to-talk buffering (AGC for ASR + clean HP-only for WAV playback)
+  // Push-to-talk buffering (AGC for ASR + clean HP-only for WAV playback / voiceprint)
   bool _pttDown = false;
   final ListQueue<Float32List> _prePtt = ListQueue();
   final ListQueue<Float32List> _prePttRaw = ListQueue();
@@ -323,13 +553,18 @@ class _SpeechWorker {
   double _audioT = 0.0;
   static const double _cmdQuietS = 4.0;
   static const double _cmdMaxS = 60.0;
-  static const double _speakerThreshold = 0.45;
 
   // Recent transcript lines for LLM context (time, text, me)
   final ListQueue<(String, String, bool)> _recent = ListQueue();
 
   bool get speakerAvailable => _speaker != null;
+  bool get diarizationAvailable => _diarizer != null;
   bool get isEnrolled => _meVec != null;
+  int get voiceSampleCount => _meSamples.isNotEmpty ? _meSamples.length : (_meVec != null ? 1 : 0);
+  bool get voiceprintMismatch => _voiceprintMismatch;
+  int? get _expectedDim => speakerModelKind == 'eres2net'
+      ? 512
+      : (speakerModelKind == 'campplus' ? 192 : null);
 
   void init() {
     sherpa.initBindings();
@@ -381,6 +616,38 @@ class _SpeechWorker {
       }
     }
 
+    if (diarizationModel != null &&
+        speakerModel != null &&
+        File(diarizationModel!).existsSync() &&
+        File(speakerModel!).existsSync()) {
+      try {
+        _diarizer = sherpa.OfflineSpeakerDiarization(
+          sherpa.OfflineSpeakerDiarizationConfig(
+            segmentation: sherpa.OfflineSpeakerSegmentationModelConfig(
+              pyannote: sherpa.OfflineSpeakerSegmentationPyannoteModelConfig(
+                model: diarizationModel!,
+              ),
+              numThreads: 2,
+              debug: false,
+            ),
+            embedding: sherpa.SpeakerEmbeddingExtractorConfig(
+              model: speakerModel!,
+              numThreads: 2,
+              debug: false,
+            ),
+            clustering: const sherpa.FastClusteringConfig(
+              numClusters: -1,
+              threshold: 0.9,
+            ),
+            minDurationOn: 0.3,
+            minDurationOff: 0.5,
+          ),
+        );
+      } catch (_) {
+        _diarizer = null;
+      }
+    }
+
     if (denoiserModel != null && File(denoiserModel!).existsSync()) {
       try {
         _denoiser = sherpa.OfflineSpeechDenoiser(
@@ -421,16 +688,135 @@ class _SpeechWorker {
   }
 
   void _loadVoiceprint() {
+    _meVec = null;
+    _meSamples.clear();
+    _voiceprintMismatch = false;
     final f = File(voiceprintPath);
     if (!f.existsSync()) return;
     try {
-      final list = (jsonDecode(f.readAsStringSync()) as List)
-          .map((e) => (e as num).toDouble())
-          .toList();
-      if (list.isNotEmpty) {
-        _meVec = Float32List.fromList(list);
+      final decoded = jsonDecode(f.readAsStringSync());
+      final expDim = _expectedDim;
+      if (decoded is Map) {
+        final savedModel = decoded['model'] as String?;
+        final centroidRaw = decoded['centroid'];
+        final samplesRaw = decoded['samples'];
+        if (savedModel != null &&
+            speakerModelKind != null &&
+            savedModel != speakerModelKind) {
+          _voiceprintMismatch = true;
+          return;
+        }
+        if (samplesRaw is List) {
+          for (final row in samplesRaw) {
+            if (row is List && row.isNotEmpty) {
+              if (expDim != null && row.length != expDim) {
+                _voiceprintMismatch = true;
+                _meSamples.clear();
+                return;
+              }
+              _meSamples.add(_unitNorm(Float32List.fromList(
+                row.map((e) => (e as num).toDouble()).toList(),
+              )));
+            }
+          }
+        }
+        if (_meSamples.isNotEmpty) {
+          _meVec = _computeCentroid(_meSamples);
+        } else if (centroidRaw is List && centroidRaw.isNotEmpty) {
+          if (expDim != null && centroidRaw.length != expDim) {
+            _voiceprintMismatch = true;
+            return;
+          }
+          final c = _unitNorm(Float32List.fromList(
+            centroidRaw.map((e) => (e as num).toDouble()).toList(),
+          ));
+          _meVec = c;
+          _meSamples.add(c);
+        }
+      } else if (decoded is List && decoded.isNotEmpty) {
+        // Legacy v1 flat centroid vector
+        if (expDim != null && decoded.length != expDim) {
+          _voiceprintMismatch = true;
+          return;
+        }
+        final c = _unitNorm(Float32List.fromList(
+          decoded.map((e) => (e as num).toDouble()).toList(),
+        ));
+        _meVec = c;
+        _meSamples.add(c);
       }
     } catch (_) {}
+  }
+
+  void _saveVoiceprint() {
+    if (_meVec == null) return;
+    final f = File(voiceprintPath);
+    f.parent.createSync(recursive: true);
+    final payload = {
+      'version': 2,
+      'model': speakerModelKind ?? 'unknown',
+      'dim': _meVec!.length,
+      'centroid': [for (final v in _meVec!) double.parse(v.toStringAsFixed(6))],
+      'samples': [
+        for (final s in _meSamples)
+          [for (final v in s) double.parse(v.toStringAsFixed(6))],
+      ],
+    };
+    f.writeAsStringSync(jsonEncode(payload));
+  }
+
+  void clearVoiceprint() {
+    _meVec = null;
+    _meSamples.clear();
+    _voiceprintMismatch = false;
+    final f = File(voiceprintPath);
+    if (f.existsSync()) {
+      try {
+        f.deleteSync();
+      } catch (_) {}
+    }
+    reply.send({
+      '_type': 'voiceprintUpdated',
+      'enrolled': false,
+      'voiceSamples': 0,
+      'voiceMismatch': false,
+    });
+  }
+
+  static Float32List _unitNorm(Float32List v) {
+    var norm = 0.0;
+    for (var i = 0; i < v.length; i++) {
+      norm += v[i] * v[i];
+    }
+    norm = math.sqrt(norm) + 1e-9;
+    final out = Float32List(v.length);
+    for (var i = 0; i < v.length; i++) {
+      out[i] = v[i] / norm;
+    }
+    return out;
+  }
+
+  static double _dot(Float32List a, Float32List b) {
+    var s = 0.0;
+    final n = math.min(a.length, b.length);
+    for (var i = 0; i < n; i++) {
+      s += a[i] * b[i];
+    }
+    return s;
+  }
+
+  static Float32List _computeCentroid(List<Float32List> vecs) {
+    final dim = vecs.first.length;
+    final avg = Float32List(dim);
+    for (final v in vecs) {
+      for (var i = 0; i < dim; i++) {
+        avg[i] += v[i];
+      }
+    }
+    for (var i = 0; i < dim; i++) {
+      avg[i] /= vecs.length;
+    }
+    return _unitNorm(avg);
   }
 
   void onPtt(bool down) {
@@ -477,7 +863,7 @@ class _SpeechWorker {
       return;
     }
 
-    // Feed Silero VAD in 512-sample chunks while recording exact aligned HP-only samples
+    // Feed Silero VAD in 512-sample chunks while recording exact aligned HP-only & AGC rings
     final vad = _vad;
     if (vad == null) return;
     for (var i = 0; i < clean.length; i++) {
@@ -487,8 +873,11 @@ class _SpeechWorker {
     while (_vadPending.length >= kVadWindowSize) {
       final win = Float32List(kVadWindowSize);
       for (var i = 0; i < kVadWindowSize; i++) {
-        win[i] = _vadPending[i];
-        _rawRing[_vadSampleCursor % _rawRingCap] = _rawPending[i];
+        final cVal = _vadPending[i];
+        win[i] = cVal;
+        final slot = _vadSampleCursor % _rawRingCap;
+        _agcRing[slot] = cVal;
+        _rawRing[slot] = _rawPending[i];
         _vadSampleCursor++;
       }
       _vadPending.removeRange(0, kVadWindowSize);
@@ -500,10 +889,36 @@ class _SpeechWorker {
       final seg = vad.front();
       vad.pop();
       if (seg.samples.length >= (kSpeechSampleRate * 0.25).round()) {
+        final segEnd = seg.start + seg.samples.length;
+        final padStart = math.max(_lastVadEndSample, seg.start - kVadPreRollSamples);
+        _lastVadEndSample = segEnd;
+        final preRollSamples = (seg.start - padStart).clamp(0, kVadPreRollSamples);
+        final asrAudio = slicePlaybackAudio(
+              _agcRing,
+              _vadSampleCursor,
+              padStart,
+              segEnd - padStart,
+            ) ??
+            seg.samples;
+        // Clean HP-only non-AGC audio for speaker embedding & diarization
+        final spkAudio = slicePlaybackAudio(
+              _rawRing,
+              _vadSampleCursor,
+              seg.start,
+              seg.samples.length,
+            ) ??
+            seg.samples;
         final playAudio = keepAudio
-            ? slicePlaybackAudio(_rawRing, _vadSampleCursor, seg.start, seg.samples.length)
+            ? (slicePlaybackAudio(
+                    _rawRing, _vadSampleCursor, padStart, segEnd - padStart) ??
+                spkAudio)
             : null;
-        _handleSpeechSegment(seg.samples, playbackAudio: playAudio);
+        _handleSpeechSegment(
+          asrAudio,
+          spkAudio: spkAudio,
+          playbackAudio: playAudio,
+          preRollSamples: asrAudio.length == segEnd - padStart ? preRollSamples : 0,
+        );
       }
     }
 
@@ -541,87 +956,268 @@ class _SpeechWorker {
     }
   }
 
-  Float32List? _embed(Float32List samples) {
+  /// Constant-scalar RMS normalization: scales the whole speech segment by one uniform gain
+  /// so formant ratios and Fbank spectral statistics are 100% preserved (no AGC pumping).
+  Float32List _normalizeForSpeaker(Float32List x, {double targetRms = 0.08, double maxGain = 15.0}) {
+    if (x.isEmpty) return x;
+    var sumSq = 0.0;
+    for (var i = 0; i < x.length; i++) {
+      sumSq += x[i] * x[i];
+    }
+    final rms = math.sqrt(sumSq / x.length);
+    if (rms < 1e-6) return x;
+    final gain = (targetRms / rms).clamp(0.5, maxGain).toDouble();
+    final out = Float32List(x.length);
+    for (var i = 0; i < x.length; i++) {
+      out[i] = (x[i] * gain).clamp(-1.0, 1.0).toDouble();
+    }
+    return out;
+  }
+
+  /// Extracts L2-normalized speaker embedding + active speech duration (seconds) from clean HP-only audio.
+  (Float32List?, double) _embedClean(Float32List hpSamples, {double minActiveSecs = 0.65}) {
     final spk = _speaker;
-    if (spk == null) return null;
-    final trimmed = _trimSilence(samples);
-    if (trimmed.length < kSpeechSampleRate) return null;
+    if (spk == null || hpSamples.isEmpty) return (null, 0.0);
+    final trimmed = _trimSilenceClean(hpSamples);
+    final activeSecs = trimmed.length / kSpeechSampleRate;
+    if (activeSecs < minActiveSecs) return (null, activeSecs);
+    final normed = _normalizeForSpeaker(trimmed);
     final stream = spk.createStream();
     try {
-      stream.acceptWaveform(samples: trimmed, sampleRate: kSpeechSampleRate);
+      stream.acceptWaveform(samples: normed, sampleRate: kSpeechSampleRate);
       stream.inputFinished();
-      if (!spk.isReady(stream)) return null;
+      if (!spk.isReady(stream)) return (null, activeSecs);
       final v = spk.compute(stream);
-      if (v.isEmpty) return null;
-      var norm = 0.0;
-      for (var i = 0; i < v.length; i++) {
-        norm += v[i] * v[i];
-      }
-      norm = math.sqrt(norm) + 1e-9;
-      final out = Float32List(v.length);
-      for (var i = 0; i < v.length; i++) {
-        out[i] = v[i] / norm;
-      }
-      return out;
+      if (v.isEmpty) return (null, activeSecs);
+      return (_unitNorm(Float32List.fromList(v)), activeSecs);
     } finally {
       stream.free();
     }
   }
 
-  (double?, bool) _checkSpeaker(Float32List samples) {
+  double _scoreEmbedding(Float32List v) {
+    final centroid = _meVec!;
+    final cScore = _dot(v, centroid);
+    if (_meSamples.length < 2) return cScore;
+    var best1 = -1.0;
+    var best2 = -1.0;
+    for (final s in _meSamples) {
+      if (s.length != v.length) continue;
+      final d = _dot(v, s);
+      if (d > best1) {
+        best2 = best1;
+        best1 = d;
+      } else if (d > best2) {
+        best2 = d;
+      }
+    }
+    if (best2 < -0.5) return cScore;
+    final top2 = (best1 + best2) * 0.5;
+    return 0.45 * cScore + 0.55 * top2;
+  }
+
+  (double?, bool) _checkSpeaker(Float32List hpSamples, {bool forCommand = false}) {
     if (!voiceCheckEnabled || _speaker == null || _meVec == null) {
       return (null, true);
     }
-    final v = _embed(samples);
-    if (v == null || v.length != _meVec!.length) return (null, false);
-    var dot = 0.0;
-    for (var i = 0; i < v.length; i++) {
-      dot += v[i] * _meVec![i];
+    final (v, activeSecs) = _embedClean(hpSamples);
+    if (v == null) {
+      // Short utterance (< 0.65 s): never blindly kill wake commands or follow-ups right after wearer spoke
+      if (forCommand) return (null, true);
+      final recentMe = _lastConfirmedMeAt >= 0 && (_audioT - _lastConfirmedMeAt) <= 8.0;
+      return (null, recentMe);
     }
-    return (dot, dot >= _speakerThreshold);
+    if (v.length != _meVec!.length) return (null, true);
+    final score = _scoreEmbedding(v);
+    // Short 0.65..1.1 s utterances naturally have slightly lower cosine stability
+    final effThr = activeSecs < 1.1
+        ? math.max(0.22, speakerThreshold - 0.04)
+        : speakerThreshold;
+    if (score >= effThr) {
+      _lastConfirmedMeAt = _audioT;
+      return (score, true);
+    }
+    if (forCommand &&
+        _lastConfirmedMeAt >= 0 &&
+        (_audioT - _lastConfirmedMeAt) <= 6.0 &&
+        score >= effThr - 0.05) {
+      return (score, true);
+    }
+    return (score, false);
   }
 
-  void enroll(Int16List pcm) {
+  /// Extracts pure speech frames from clean HP-only enrollment audio using an isolated Silero VAD.
+  Float32List _extractPureSpeech(Float32List hpFull) {
+    final vadCfg = sherpa.VadModelConfig(
+      sileroVad: sherpa.SileroVadModelConfig(
+        model: sileroVadPath,
+        threshold: 0.42,
+        minSilenceDuration: 0.35,
+        minSpeechDuration: 0.25,
+        windowSize: kVadWindowSize,
+        maxSpeechDuration: 15.0,
+      ),
+      sampleRate: kSpeechSampleRate,
+      numThreads: 1,
+      debug: false,
+    );
+    final vad = sherpa.VoiceActivityDetector(config: vadCfg, bufferSizeInSeconds: 60.0);
+    final probe = _normalizeForSpeaker(hpFull, targetRms: 0.12, maxGain: 12.0);
+    final segs = <Float32List>[];
+    try {
+      void drain() {
+        while (!vad.isEmpty()) {
+          final seg = vad.front();
+          vad.pop();
+          final a = seg.start.clamp(0, hpFull.length);
+          final b = (seg.start + seg.samples.length).clamp(a, hpFull.length);
+          if (b - a >= kSpeechSampleRate ~/ 4) {
+            segs.add(hpFull.sublist(a, b));
+          }
+        }
+      }
+      final limit = (probe.length ~/ kVadWindowSize) * kVadWindowSize;
+      for (var i = 0; i < limit; i += kVadWindowSize) {
+        vad.acceptWaveform(probe.sublist(i, i + kVadWindowSize));
+        drain();
+      }
+      vad.flush();
+      drain();
+    } finally {
+      vad.free();
+    }
+    if (segs.isNotEmpty) return _concat(segs);
+    return _trimSilenceClean(hpFull);
+  }
+
+  void _mergeTemplates(List<Float32List> incoming, {required bool append}) {
+    if (!append) {
+      _meSamples.clear();
+    }
+    for (final v in incoming) {
+      if (_meSamples.isNotEmpty && _meSamples.first.length != v.length) {
+        _meSamples.clear();
+      }
+      var redundant = false;
+      for (final existing in _meSamples) {
+        if (_dot(existing, v) > 0.94) {
+          redundant = true;
+          break;
+        }
+      }
+      if (!redundant || _meSamples.length < 4) {
+        _meSamples.add(v);
+      }
+    }
+    while (_meSamples.length > kMaxVoiceTemplates) {
+      // Keep first anchor + newest diverse scenes
+      _meSamples.removeAt(1);
+    }
+    if (_meSamples.isNotEmpty) {
+      _meVec = _computeCentroid(_meSamples);
+      _voiceprintMismatch = false;
+      _saveVoiceprint();
+    }
+  }
+
+  void enroll(Int16List pcm, {bool append = false}) {
     if (_speaker == null) {
-      reply.send({'_type': 'enroll', 'ok': false, 'error': '未安装 CAM++ 声纹模型'});
+      reply.send({'_type': 'enroll', 'ok': false, 'error': '未安装声纹模型（ERes2Net / CAM++）'});
       return;
     }
-    final clean = _agc.process(_hp.process(pcm16ToFloat32(pcm)));
-    const chunkLen = kSpeechSampleRate * 3;
-    final vecs = <Float32List>[];
-    for (var off = 0; off + chunkLen <= clean.length; off += chunkLen) {
-      final v = _embed(clean.sublist(off, off + chunkLen));
-      if (v != null) vecs.add(v);
-    }
-    if (vecs.length < 2) {
+    // Isolated high-pass filter — NEVER mutates live _hp / _agc stream state!
+    final hp = HighPassFilter();
+    final hpFull = hp.process(pcm16ToFloat32(pcm));
+    final speech = _extractPureSpeech(hpFull);
+    final speechSecs = speech.length / kSpeechSampleRate;
+    if (speechSecs < 2.0) {
       reply.send({
         '_type': 'enroll',
         'ok': false,
-        'error': '有效语音太少，请对着吊坠连续说话 15~20 秒',
+        'error': '有效人声太少（仅 ${speechSecs.toStringAsFixed(1)} 秒），请对着吊坠自然连续说话',
       });
       return;
     }
-    final dim = vecs.first.length;
-    final avg = Float32List(dim);
-    for (final v in vecs) {
-      for (var i = 0; i < dim; i++) {
-        avg[i] += v[i];
+
+    final rawVecs = <Float32List>[];
+    const winLen = kSpeechSampleRate * 3;
+    const hopLen = (kSpeechSampleRate * 1.5);
+    if (speech.length <= (kSpeechSampleRate * 3.5).round()) {
+      final (v, _) = _embedClean(speech, minActiveSecs: 1.2);
+      if (v != null) rawVecs.add(v);
+    } else {
+      for (var off = 0; off + (kSpeechSampleRate * 1.8).round() <= speech.length; off += hopLen.round()) {
+        final end = math.min(off + winLen, speech.length);
+        final (v, _) = _embedClean(speech.sublist(off, end), minActiveSecs: 1.2);
+        if (v != null) rawVecs.add(v);
+        if (end >= speech.length) break;
       }
     }
-    var norm = 0.0;
-    for (var i = 0; i < dim; i++) {
-      avg[i] /= vecs.length;
-      norm += avg[i] * avg[i];
+
+    if (rawVecs.isEmpty) {
+      reply.send({
+        '_type': 'enroll',
+        'ok': false,
+        'error': '未能提取有效声纹特征，请靠近吊坠清晰说话 10~15 秒',
+      });
+      return;
     }
-    norm = math.sqrt(norm) + 1e-9;
-    for (var i = 0; i < dim; i++) {
-      avg[i] /= norm;
+
+    // Reject outlier windows (coughs / bumps / brief background voices)
+    List<Float32List> kept = rawVecs;
+    if (rawVecs.length >= 3) {
+      final prelim = _computeCentroid(rawVecs);
+      final filtered = [
+        for (final v in rawVecs)
+          if (_dot(v, prelim) >= 0.40) v,
+      ];
+      if (filtered.length >= 2) kept = filtered;
     }
-    _meVec = avg;
-    final f = File(voiceprintPath);
-    f.parent.createSync(recursive: true);
-    f.writeAsStringSync(jsonEncode(avg.toList()));
-    reply.send({'_type': 'enroll', 'ok': true, 'segments': vecs.length});
+
+    _mergeTemplates(kept, append: append);
+    reply.send({
+      '_type': 'enroll',
+      'ok': true,
+      'appended': append,
+      'segments': kept.length,
+      'totalSamples': _meSamples.length,
+      'speechSecs': double.parse(speechSecs.toStringAsFixed(1)),
+    });
+  }
+
+  void addSampleFromWav(String wavPath) {
+    if (_speaker == null) {
+      reply.send({'_type': 'voiceprintUpdated', 'ok': false, 'error': '未安装声纹模型'});
+      return;
+    }
+    try {
+      final f = File(wavPath);
+      if (!f.existsSync()) {
+        reply.send({'_type': 'voiceprintUpdated', 'ok': false, 'error': '该句无本地原声文件'});
+        return;
+      }
+      final parsed = readPcm16Wav(f.readAsBytesSync());
+      if (parsed == null) {
+        reply.send({'_type': 'voiceprintUpdated', 'ok': false, 'error': '音频解析失败'});
+        return;
+      }
+      final (samples, _) = parsed;
+      final (v, _) = _embedClean(samples, minActiveSecs: 0.75);
+      if (v == null) {
+        reply.send({'_type': 'voiceprintUpdated', 'ok': false, 'error': '该句人声过短（< 0.75 秒），无法加入声纹库'});
+        return;
+      }
+      _mergeTemplates([v], append: _meSamples.isNotEmpty);
+      reply.send({
+        '_type': 'voiceprintUpdated',
+        'ok': true,
+        'enrolled': isEnrolled,
+        'voiceSamples': _meSamples.length,
+        'voiceMismatch': _voiceprintMismatch,
+      });
+    } catch (e) {
+      reply.send({'_type': 'voiceprintUpdated', 'ok': false, 'error': '$e'});
+    }
   }
 
   String _recentContext() {
@@ -662,12 +1258,13 @@ class _SpeechWorker {
       'cont': false,
       'drop': null,
       'secs': secs,
-      'audio': _saveWav(playbackAudio),
+      'audio': _saveWav(playbackAudio, isMe: true),
       'emotion': emotion,
       'event': event,
     });
     if (text.isNotEmpty && !_hallucination.hasMatch(text)) {
-      final cleanSaid = extractAfterWake(text) ?? text;
+      _lastConfirmedMeAt = _audioT;
+      final cleanSaid = _wake.extractAfterWake(text) ?? text;
       reply.send({
         '_type': 'command',
         'said': cleanSaid,
@@ -776,7 +1373,12 @@ class _SpeechWorker {
     }
   }
 
-  void _handleSpeechSegment(Float32List audio, {required Float32List? playbackAudio}) {
+  void _handleSpeechSegment(
+    Float32List audio, {
+    required Float32List spkAudio,
+    required Float32List? playbackAudio,
+    int preRollSamples = 0,
+  }) {
     final stamp = _hmsNow();
     final secs = double.parse((audio.length / kSpeechSampleRate).toStringAsFixed(1));
     final tag = _tagAudio(audio);
@@ -797,7 +1399,7 @@ class _SpeechWorker {
         'cont': false,
         'drop': isSing ? '唱歌' : '音乐',
         'secs': secs,
-        'audio': _saveWav(playbackAudio),
+        'audio': _saveWav(playbackAudio, isMe: false),
         'emotion': null,
         'event': isSing ? 'Singing' : 'BGM',
       });
@@ -828,7 +1430,7 @@ class _SpeechWorker {
           'cont': false,
           'drop': zh,
           'secs': secs,
-        'audio': _saveWav(playbackAudio),
+        'audio': _saveWav(playbackAudio, isMe: true),
           'emotion': null,
           'event': tag.notableEvent,
         });
@@ -839,6 +1441,91 @@ class _SpeechWorker {
       }
     }
 
+    // 3. Long-segment speaker diarization (pyannote-3.0 + pooled speaker embeddings):
+    //    If a >= 3.0 s segment contains >= 2 alternating speakers, split into per-turn utterances
+    //    so bystanders / reply turns never get merged into the wearer's speech.
+    final diar = _diarizer;
+    final durSecs = spkAudio.length / kSpeechSampleRate;
+    if (diar != null && durSecs >= kDiarMinSecs) {
+      List<DiarTurn>? turns;
+      try {
+        final normed = _normalizeForSpeaker(spkAudio);
+        final raw = diar.process(samples: normed);
+        turns = mergeSpeakerTurns(
+          [
+            for (final s in raw)
+              DiarTurn(start: s.start, end: s.end, speaker: s.speaker),
+          ],
+          durSecs,
+        );
+      } catch (_) {
+        turns = null;
+      }
+
+      if (turns != null && turns.length >= 2) {
+        // Pool all clean slices per local speaker ID for a rock-solid ERes2Net score
+        final pooledBySpk = <int, List<Float32List>>{};
+        for (final t in turns) {
+          final a = (t.start * kSpeechSampleRate).round().clamp(0, spkAudio.length);
+          final b = (t.end * kSpeechSampleRate).round().clamp(a, spkAudio.length);
+          if (b - a >= 320) {
+            pooledBySpk.putIfAbsent(t.speaker, () => []).add(spkAudio.sublist(a, b));
+          }
+        }
+        final spkVerdict = <int, (double?, bool)>{};
+        for (final entry in pooledBySpk.entries) {
+          spkVerdict[entry.key] = _checkSpeaker(_concat(entry.value));
+        }
+
+        for (var idx = 0; idx < turns.length; idx++) {
+          final t = turns[idx];
+          final spkA = (t.start * kSpeechSampleRate).round().clamp(0, spkAudio.length);
+          final spkB = (t.end * kSpeechSampleRate).round().clamp(spkA, spkAudio.length);
+          if (spkB - spkA < (kSpeechSampleRate * 0.25).round()) continue;
+          final asrA = idx == 0
+              ? 0
+              : (preRollSamples + spkA).clamp(0, audio.length);
+          final asrB = (preRollSamples + spkB).clamp(asrA, audio.length);
+          if (asrB - asrA < (kSpeechSampleRate * 0.25).round()) continue;
+          final subAsr = audio.sublist(asrA, asrB);
+          final subSpk = spkAudio.sublist(spkA, spkB);
+          Float32List? subPlay;
+          if (playbackAudio != null) {
+            final pA = idx == 0 ? 0 : (preRollSamples + spkA).clamp(0, playbackAudio.length);
+            final pB = (preRollSamples + spkB).clamp(pA, playbackAudio.length);
+            if (pB > pA) subPlay = playbackAudio.sublist(pA, pB);
+          }
+          _processUtterance(
+            subAsr,
+            spkAudio: subSpk,
+            playbackAudio: subPlay,
+            stamp: stamp,
+            tag: tag,
+            precomputedSpeaker: spkVerdict[t.speaker],
+          );
+        }
+        return;
+      }
+    }
+
+    _processUtterance(
+      audio,
+      spkAudio: spkAudio,
+      playbackAudio: playbackAudio,
+      stamp: stamp,
+      tag: tag,
+    );
+  }
+
+  void _processUtterance(
+    Float32List audio, {
+    required Float32List spkAudio,
+    required Float32List? playbackAudio,
+    required String stamp,
+    required _AudioTagResult? tag,
+    (double?, bool)? precomputedSpeaker,
+  }) {
+    final secs = double.parse((audio.length / kSpeechSampleRate).toStringAsFixed(1));
     final (text, emotion, svEvent) = _transcribe(audio);
     // Fuse SenseVoice event with CED-Tiny event (CED catches Singing / Cat / subtle Laughter)
     String? event = svEvent;
@@ -854,8 +1541,8 @@ class _SpeechWorker {
 
     if (text.isEmpty && event == null) return;
     final displayText = text.isNotEmpty ? text : '（$event）';
-    final (score, me) = _checkSpeaker(audio);
-    var said = text.isNotEmpty ? extractAfterWake(text) : null;
+    var said = text.isNotEmpty ? _wake.extractAfterWake(text) : null;
+    final (score, me) = precomputedSpeaker ?? _checkSpeaker(spkAudio, forCommand: said != null);
     String? drop;
     if (text.isNotEmpty && _hallucination.hasMatch(text)) {
       drop = '幻听';
@@ -875,7 +1562,7 @@ class _SpeechWorker {
       'cont': inCmd,
       'drop': drop,
       'secs': secs,
-      'audio': _saveWav(playbackAudio),
+      'audio': _saveWav(playbackAudio, isMe: me),
       'emotion': emotion,
       'event': event,
     });
@@ -886,9 +1573,10 @@ class _SpeechWorker {
       if (_cmd != null) _closeCommand();
       _cmd = _ActiveCmd(
         parts: [said],
-        audio: [audio],
+        spkAudio: [spkAudio],
         startT: _audioT,
         lastT: _audioT,
+        wakePassedMe: me,
       );
       reply.send({
         '_type': 'wake',
@@ -897,9 +1585,9 @@ class _SpeechWorker {
       });
     } else if (inCmd) {
       _cmd!.parts.add('，$text');
-      _cmd!.audio.add(audio);
+      _cmd!.spkAudio.add(spkAudio);
       _cmd!.lastT = _audioT;
-    } else if (me && !isMusicHeavy && _oneWake.hasMatch(text) == false) {
+    } else if (me && !isMusicHeavy && !_wake.hasMatch(text)) {
       reply.send({
         '_type': 'passive',
         'text': text,
@@ -915,8 +1603,9 @@ class _SpeechWorker {
     if (c == null) return;
     final said = c.parts.join('').replaceAll(RegExp(r'^[，,\s]+|[，,\s]+$'), '');
     if (said.length < 2) return;
-    final fullAudio = _concat(c.audio);
-    final (score, me) = _checkSpeaker(fullAudio);
+    final fullSpk = _concat(c.spkAudio);
+    final (score, fullMe) = _checkSpeaker(fullSpk, forCommand: true);
+    final me = fullMe || (c.wakePassedMe && (score == null || score >= speakerThreshold - 0.05));
     reply.send({
       '_type': 'command',
       'said': said,
@@ -941,7 +1630,8 @@ class _SpeechWorker {
     return out;
   }
 
-  Float32List _trimSilence(Float32List x) {
+  /// Gentle energy-based silence trimmer with ±1 frame hangover for clean non-AGC audio.
+  Float32List _trimSilenceClean(Float32List x) {
     const frame = 320; // 20 ms
     final n = x.length ~/ frame;
     if (n == 0) return x;
@@ -958,28 +1648,42 @@ class _SpeechWorker {
       energies[i] = e;
       if (e > maxE) maxE = e;
     }
-    final thr = math.max(maxE * 0.1, 0.01);
-    final keep = <double>[];
+    final thr = math.max(maxE * 0.08, 0.0025);
+    final active = List<bool>.filled(n, false);
     for (var i = 0; i < n; i++) {
       if (energies[i] > thr) {
-        final base = i * frame;
-        for (var k = 0; k < frame; k++) {
-          keep.add(x[base + k]);
-        }
+        active[i] = true;
+        if (i > 0) active[i - 1] = true;
+        if (i + 1 < n) active[i + 1] = true;
       }
     }
-    return Float32List.fromList(keep);
+    var count = 0;
+    for (var i = 0; i < n; i++) {
+      if (active[i]) count++;
+    }
+    final out = Float32List(count * frame);
+    var pos = 0;
+    for (var i = 0; i < n; i++) {
+      if (!active[i]) continue;
+      final base = i * frame;
+      for (var k = 0; k < frame; k++) {
+        out[pos++] = x[base + k];
+      }
+    }
+    return out;
   }
 
   void dispose() {
     _vad?.free();
     _asr?.free();
     _speaker?.free();
+    _diarizer?.free();
     _denoiser?.free();
     _tagger?.free();
     _vad = null;
     _asr = null;
     _speaker = null;
+    _diarizer = null;
     _denoiser = null;
     _tagger = null;
   }

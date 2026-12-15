@@ -63,8 +63,12 @@ class _DevicePageState extends State<DevicePage> {
       voice = '关闭（谁说都算）';
     } else if (!c.speakerModelAvailable) {
       voice = '未安装声纹模型';
+    } else if (c.voiceprintMismatch) {
+      voice = '已升级 ${c.speakerModelLabel}，需重新录入';
     } else {
-      voice = c.voiceEnrolled ? '已录入，只认你' : '未录入（谁说都算）';
+      voice = c.voiceEnrolled
+          ? '${c.speakerModelLabel} · ${c.voiceSampleCount} 样本（门槛 ${c.settings.speakerThreshold.toStringAsFixed(2)}）'
+          : '未录入（${c.speakerModelLabel} 就绪）';
     }
     if (c.enrollStatusText != null && c.enrollingVoice) voice = c.enrollStatusText!;
     final td = c.slideToday;
@@ -199,8 +203,57 @@ class _DevicePageState extends State<DevicePage> {
                   InfoRow(
                     label: '声纹',
                     value: voice,
+                    valueColor: c.voiceprintMismatch ? pal.accent : null,
                     pal: pal,
-                    onTap: c.settings.voiceCheckEnabled && !c.enrollingVoice ? c.startVoiceEnroll : null,
+                    onTap: c.settings.voiceCheckEnabled && !c.enrollingVoice
+                        ? () {
+                            if (!c.voiceEnrolled || c.voiceprintMismatch) {
+                              c.startVoiceEnroll(append: false);
+                              return;
+                            }
+                            showModalBottomSheet<void>(
+                              context: context,
+                              backgroundColor: pal.paper,
+                              showDragHandle: true,
+                              builder: (ctx) => SafeArea(
+                                child: Padding(
+                                  padding: const EdgeInsets.fromLTRB(18, 4, 18, 20),
+                                  child: Column(
+                                    mainAxisSize: MainAxisSize.min,
+                                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                                    children: [
+                                      Text('声纹管理（${c.speakerModelLabel}）', style: pal.headStyle(size: 17)),
+                                      const SizedBox(height: 6),
+                                      Text(
+                                        '当前已有 ${c.voiceSampleCount} 个声纹样本，门槛 ${c.settings.speakerThreshold.toStringAsFixed(2)}。不同场景（安静/室外/轻声）追加补录会更稳。',
+                                        style: pal.serifStyle(size: 13.5, color: pal.muted),
+                                      ),
+                                      const SizedBox(height: 14),
+                                      BigButton(
+                                        label: '追加补录 10 秒（推荐）',
+                                        pal: pal,
+                                        onPressed: () {
+                                          Navigator.pop(ctx);
+                                          c.startVoiceEnroll(append: true);
+                                        },
+                                      ),
+                                      const SizedBox(height: 8),
+                                      BigButton(
+                                        label: '清空并重新录入 15 秒',
+                                        pal: pal,
+                                        outline: true,
+                                        onPressed: () {
+                                          Navigator.pop(ctx);
+                                          c.startVoiceEnroll(append: false);
+                                        },
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            );
+                          }
+                        : null,
                   ),
                   InfoRow(
                     label: '新条目通知',

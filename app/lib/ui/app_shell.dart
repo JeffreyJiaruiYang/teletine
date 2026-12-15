@@ -219,7 +219,7 @@ class _AppShellState extends State<AppShell> {
           Padding(
             padding: const EdgeInsets.symmetric(vertical: 40),
             child: Text(
-              '今天还没有东西。\n试着对吊坠说「欧米欧米，提醒我……」',
+              '今天还没有东西。\n试着对吊坠说「${c.settings.primaryWakeWord}，提醒我……」',
               textAlign: TextAlign.center,
               style: pal.serifStyle(size: 14.5, color: pal.muted, height: 1.8),
             ),

@@ -446,7 +446,7 @@ void main() {
     await t.pump(const Duration(milliseconds: 400));
     expect(find.text('删除'), findsNothing);
     expect(find.text('小麦'), findsOneWidget);
-    expect(find.text('说「欧米欧米」'), findsOneWidget);
+    expect(find.text('说「帮我记一下」'), findsOneWidget);
     await checkBottomInset();
     for (var i = 0; i < c.waveHistory.length; i++) {
       final l = (i - 62).abs();
@@ -456,7 +456,7 @@ void main() {
     c.setTab('task');
     await t.pump();
     await snap('listening');
-    c.heard = const HeardBanner(text: '对吊坠说「欧米欧米」，再说想记的事。', isDefault: true);
+    c.heard = const HeardBanner(text: '对吊坠说「帮我记一下」，再说想记的事。', isDefault: true);
     c.waveHistory.fillRange(0, c.waveHistory.length, 0);
     c.setTab('task');
     await t.pump();

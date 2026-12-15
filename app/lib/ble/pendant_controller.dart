@@ -79,8 +79,18 @@ class PendantController extends ChangeNotifier {
   String? modelError;
   bool asrReady = false;
   bool speakerModelAvailable = false;
+  bool diarizationAvailable = false;
+  String? speakerModelKind;
   bool voiceEnrolled = false;
+  int voiceSampleCount = 0;
+  bool voiceprintMismatch = false;
   String modelsDirHint = '';
+
+  String get speakerModelLabel => switch (speakerModelKind) {
+        'eres2net' => 'ERes2Net',
+        'campplus' => 'CAM++',
+        _ => modelPaths?.speakerModelLabel ?? '未安装',
+      };
 
   // BLE state
   String linkState = 'scanning'; // scanning | connected | disconnected
@@ -88,6 +98,9 @@ class PendantController extends ChangeNotifier {
   String? _connectedId;
   int? battery;
   bool batteryCharging = false;
+  int? _battValley;
+  int? _battPeak;
+  final List<int> _battRecentRaw = [];
   bool bleEncrypted = false;
   bool _unbindPaused = false;
   bool imuActive = false;
@@ -119,7 +132,7 @@ class PendantController extends ChangeNotifier {
 
   // Heard strip & notifications
   HeardBanner heard = const HeardBanner(
-    text: '对吊坠说「欧米欧米」，再说想记的事。',
+    text: '对吊坠说「$kDefaultWakeWords」，再说想记的事。',
     isDefault: true,
   );
   int? freshItemId;
@@ -127,6 +140,7 @@ class PendantController extends ChangeNotifier {
 
   // Data
   List<RingItem> items = [];
+  List<PendingCompletion> pendingCompletions = [];
   List<TranscriptLine> transcripts = [];
   SlideBreakdown slideToday = const SlideBreakdown();
   Map<String, int> slideDays = {};
@@ -138,6 +152,7 @@ class PendantController extends ChangeNotifier {
 
   // Voice enrollment state
   bool enrollingVoice = false;
+  bool _enrollAppend = false;
   int enrollCountdown = 0;
   final List<int> _enrollSamples = [];
   int _enrollNeeded = 0;
@@ -161,6 +176,12 @@ class PendantController extends ChangeNotifier {
     _started = true;
 
     settings = await db.loadSettings();
+    if (heard.isDefault) {
+      heard = HeardBanner(
+        text: '对吊坠说「${settings.primaryWakeWord}」，再说想记的事。',
+        isDefault: true,
+      );
+    }
     modelsDirHint = await modelManager.modelsDirPath;
 
     final docDir = await getApplicationDocumentsDirectory();
@@ -210,6 +231,7 @@ class PendantController extends ChangeNotifier {
 
   Future<void> reloadAllData() async {
     items = await db.loadItems();
+    pendingCompletions = await _loadActivePendingCompletions();
     transcripts = await db.loadRecentTranscripts(limit: 300);
     slideToday = await db.loadTodaySlideBreakdown();
     slideDays = await db.loadSlideDays();
@@ -217,12 +239,35 @@ class PendantController extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<List<PendingCompletion>> _loadActivePendingCompletions() async {
+    final raw = await db.loadPendingCompletions();
+    // Only keep suggestions whose target task still exists and is NOT already completed
+    final openTaskIds = items
+        .where((i) => i.kind == 'task' && !i.doneNow())
+        .map((i) => i.id)
+        .toSet();
+    final active = raw.where((p) => openTaskIds.contains(p.taskId)).toList();
+    if (active.length != raw.length) {
+      await db.savePendingCompletions(active);
+    }
+    return active;
+  }
+
   Future<void> updateSettings(AppSettings next) async {
+    final prevKeepDays = settings.keepAudioDays;
     settings = next;
     await db.saveSettings(next);
     _speech.setVoiceCheckEnabled(next.voiceCheckEnabled);
+    _speech.setSpeakerThreshold(next.speakerThreshold);
+    _speech.setWakeWords(next.wakeWords);
     _speech.setKeepAudio(next.keepAudio);
-    if (next.keepAudioDays != settings.keepAudioDays || !next.keepAudio) unawaited(pruneAudio(next));
+    if (heard.isDefault) {
+      heard = HeardBanner(
+        text: '对吊坠说「${next.primaryWakeWord}」，再说想记的事。',
+        isDefault: true,
+      );
+    }
+    if (next.keepAudioDays != prevKeepDays || !next.keepAudio) unawaited(pruneAudio(next));
     notifyListeners();
     if (next.apiConfigured && pendingCount > 0) {
       unawaited(flushPending());
@@ -261,6 +306,8 @@ class PendantController extends ChangeNotifier {
           paths: modelPaths!,
           voiceprintPath: vpPath,
           voiceCheckEnabled: settings.voiceCheckEnabled,
+          speakerThreshold: settings.speakerThreshold,
+          wakeWords: settings.wakeWords,
           audioDir: p.join(docDir.path, 'audio'),
           keepAudio: settings.keepAudio,
         );
@@ -400,6 +447,9 @@ class PendantController extends ChangeNotifier {
     _batteryTimer?.cancel();
     _connectedId = null;
     _connectedAt = null;
+    _battValley = null;
+    _battPeak = null;
+    _battRecentRaw.clear();
     bleEncrypted = false;
     imuActive = false;
     linkState = 'disconnected';
@@ -481,7 +531,7 @@ class PendantController extends ChangeNotifier {
     _batteryTimer?.cancel();
     await _readBattery(id);
     _batteryTimer =
-        Timer.periodic(const Duration(minutes: 5), (_) => _readBattery(id));
+        Timer.periodic(const Duration(minutes: 2), (_) => _readBattery(id));
   }
 
   Future<void> _readBattery(String id) async {
@@ -492,17 +542,40 @@ class PendantController extends ChangeNotifier {
         deviceId: id,
       ));
       if (v.isNotEmpty) {
-        final pct = v[0].clamp(0, 100);
-        final prev = battery;
-        if (prev != null) {
-          if (pct > prev) {
+        final raw = v[0].clamp(0, 100);
+        _battRecentRaw.add(raw);
+        if (_battRecentRaw.length > 5) _battRecentRaw.removeAt(0);
+
+        // 3-sample median to suppress single-sample BLE TX ADC dips/spikes
+        final win = _battRecentRaw.length >= 3
+            ? (_battRecentRaw.sublist(_battRecentRaw.length - 3)..sort())
+            : (List<int>.from(_battRecentRaw)..sort());
+        final smooth = win[win.length ~/ 2];
+
+        _battValley = _battValley == null ? smooth : (smooth < _battValley! ? smooth : _battValley!);
+        _battPeak = _battPeak == null ? smooth : (smooth > _battPeak! ? smooth : _battPeak!);
+
+        // Only enter charging when battery genuinely climbs >= 4% above recent valley
+        // (immune to ±1~3% XIAO ADC jitter during BLE radio bursts)
+        if (!batteryCharging) {
+          if (smooth - _battValley! >= 4 || (battery != null && raw - battery! >= 5)) {
             batteryCharging = true;
-          } else if (pct < prev) {
+            _battPeak = smooth;
+          }
+        } else {
+          if (_battPeak! - smooth >= 2) {
             batteryCharging = false;
+            _battValley = smooth;
           }
         }
-        battery = pct;
-        await db.insertBattery(pct, charging: batteryCharging);
+
+        // Prevent tiny +1~2% upward ADC wobble while discharging
+        final nextDisplay = (!batteryCharging && battery != null && smooth > battery! && smooth - battery! <= 2)
+            ? battery!
+            : smooth;
+
+        battery = nextDisplay;
+        await db.insertBattery(nextDisplay, charging: batteryCharging);
         batteryHistory = await db.loadBatteryHistory(hours: 48);
         notifyListeners();
       }
@@ -516,6 +589,9 @@ class PendantController extends ChangeNotifier {
     _batteryTimer?.cancel();
     _connectedId = null;
     _connectedAt = null;
+    _battValley = null;
+    _battPeak = null;
+    _battRecentRaw.clear();
     bleEncrypted = false;
     imuActive = false;
     linkState = 'disconnected';
@@ -727,10 +803,10 @@ class PendantController extends ChangeNotifier {
   }
 
   // ---------------- Voiceprint Enrollment ----------------
-  void startVoiceEnroll() {
+  void startVoiceEnroll({bool append = false}) {
     if (enrollingVoice) return;
     if (!speakerModelAvailable) {
-      enrollStatusText = '请先下载 CAM++ 声纹模型';
+      enrollStatusText = '请先下载声纹模型（ERes2Net / CAM++）';
       notifyListeners();
       return;
     }
@@ -739,16 +815,19 @@ class PendantController extends ChangeNotifier {
       notifyListeners();
       return;
     }
+    final durSecs = append ? 10 : 15;
     enrollingVoice = true;
-    enrollCountdown = 20;
+    _enrollAppend = append;
+    enrollCountdown = durSecs;
     _enrollSamples.clear();
-    _enrollNeeded = kSpeechSampleRate * 20;
-    enrollStatusText = '正在录入：对着吊坠自然说话… 20s';
+    _enrollNeeded = kSpeechSampleRate * durSecs;
+    final prefix = append ? '追加补录' : '正在录入';
+    enrollStatusText = '$prefix：对着吊坠自然说话… ${durSecs}s';
     _enrollTimer?.cancel();
     _enrollTimer = Timer.periodic(const Duration(seconds: 1), (t) {
       enrollCountdown--;
       if (enrollCountdown > 0) {
-        enrollStatusText = '正在录入：对着吊坠自然说话… ${enrollCountdown}s';
+        enrollStatusText = '$prefix：对着吊坠自然说话… ${enrollCountdown}s';
       } else {
         t.cancel();
         if (_enrollSamples.length < kSpeechSampleRate * 3) {
@@ -768,10 +847,60 @@ class PendantController extends ChangeNotifier {
   void _finishVoiceEnroll() {
     _enrollTimer?.cancel();
     _enrollNeeded = 0;
-    enrollStatusText = '计算声纹…';
+    enrollStatusText = '提取人声并计算声纹…';
     notifyListeners();
-    _speech.enrollVoiceprint(Int16List.fromList(_enrollSamples));
+    _speech.enrollVoiceprint(
+      Int16List.fromList(_enrollSamples),
+      append: _enrollAppend,
+    );
     _enrollSamples.clear();
+  }
+
+  void clearVoiceprint() {
+    _speech.clearVoiceprint();
+    voiceEnrolled = false;
+    voiceSampleCount = 0;
+    voiceprintMismatch = false;
+    enrollStatusText = '已清除声纹，可重新录入';
+    notifyListeners();
+  }
+
+  Future<void> correctTranscriptSpeaker(
+    TranscriptLine line, {
+    required bool isMe,
+    bool reinforceVoiceprint = false,
+  }) async {
+    if (line.id != null) {
+      await db.updateTranscriptSpeaker(line.id!, me: isMe);
+    }
+    final idx = transcripts.indexWhere(
+      (t) =>
+          (line.id != null && t.id == line.id) ||
+          (t.day == line.day && t.time == line.time && t.text == line.text),
+    );
+    if (idx >= 0) {
+      final old = transcripts[idx];
+      transcripts[idx] = TranscriptLine(
+        id: old.id,
+        day: old.day,
+        time: old.time,
+        text: old.text,
+        score: old.score,
+        me: isMe,
+        dropReason: old.dropReason,
+        wake: old.wake,
+        cont: old.cont,
+        ptt: old.ptt,
+        secs: old.secs,
+        audioPath: old.audioPath,
+        emotion: old.emotion,
+        event: old.event,
+      );
+    }
+    if (isMe && reinforceVoiceprint && line.audioPath != null && line.audioPath!.isNotEmpty) {
+      _speech.addVoiceSampleFromWav(line.audioPath!);
+    }
+    notifyListeners();
   }
 
   // ---------------- Speech Pipeline Events ----------------
@@ -781,7 +910,14 @@ class PendantController extends ChangeNotifier {
       case 'ready':
         asrReady = true;
         speakerModelAvailable = d['speakerAvailable'] as bool? ?? false;
+        diarizationAvailable = d['diarizationAvailable'] as bool? ?? false;
+        speakerModelKind = d['speakerModelKind'] as String?;
         voiceEnrolled = d['enrolled'] as bool? ?? false;
+        voiceSampleCount = (d['voiceSamples'] as num?)?.toInt() ?? 0;
+        voiceprintMismatch = d['voiceMismatch'] as bool? ?? false;
+        if (voiceprintMismatch) {
+          enrollStatusText = '已切换至 $speakerModelLabel 声纹模型，请重新录入 15 秒声音';
+        }
         modelError = null;
         notifyListeners();
         break;
@@ -794,9 +930,30 @@ class PendantController extends ChangeNotifier {
         enrollingVoice = false;
         if (d['ok'] == true) {
           voiceEnrolled = true;
-          enrollStatusText = '声纹：已录入 ✓（${d['segments']} 段）';
+          voiceprintMismatch = false;
+          voiceSampleCount = (d['totalSamples'] as num?)?.toInt() ??
+              (d['segments'] as num?)?.toInt() ??
+              1;
+          final appended = d['appended'] == true;
+          final speechSecs = d['speechSecs'];
+          enrollStatusText = appended
+              ? '已追加声纹 ✓（$speakerModelLabel · 共 $voiceSampleCount 个样本）'
+              : '声纹已录入 ✓（$speakerModelLabel · ${speechSecs ?? ''}s 纯人声 / $voiceSampleCount 样本）';
         } else {
           enrollStatusText = '录入失败：${d['error'] ?? '未知错误'}';
+        }
+        notifyListeners();
+        break;
+      case 'voiceprintUpdated':
+        if (d['ok'] == false) {
+          enrollStatusText = '强化声纹失败：${d['error'] ?? ''}';
+        } else {
+          voiceEnrolled = d['enrolled'] as bool? ?? voiceEnrolled;
+          voiceSampleCount = (d['voiceSamples'] as num?)?.toInt() ?? voiceSampleCount;
+          voiceprintMismatch = d['voiceMismatch'] as bool? ?? false;
+          if (voiceEnrolled) {
+            enrollStatusText = '已强化声纹 ✓（$speakerModelLabel · 共 $voiceSampleCount 个样本）';
+          }
         }
         notifyListeners();
         break;
@@ -811,7 +968,7 @@ class PendantController extends ChangeNotifier {
         notifyListeners();
         unawaited(_showNotification(
           id: 9001,
-          title: '欧米听到了',
+          title: '听到了',
           body: preview,
         ));
         break;
@@ -898,6 +1055,7 @@ class PendantController extends ChangeNotifier {
     );
     _llmBusy = false;
     items = await db.loadItems();
+    pendingCompletions = await _loadActivePendingCompletions();
     freshItemId = item.id;
     activeTab = item.kind == 'pending' ? 'memo' : item.kind;
     heard = HeardBanner(
@@ -945,12 +1103,13 @@ class PendantController extends ChangeNotifier {
     );
     if (created.isNotEmpty) {
       items = await db.loadItems();
+      pendingCompletions = await _loadActivePendingCompletions();
       freshItemId = created.last.id;
       notifyListeners();
       for (final item in created) {
         await _showNotification(
           id: 9100 + (item.id % 500),
-          title: '欧米自动记下 · ${kKindLabels[item.kind] ?? ''}',
+          title: '自动记下 · ${kKindLabels[item.kind] ?? ''}',
           body: item.text,
         );
       }
@@ -964,6 +1123,7 @@ class PendantController extends ChangeNotifier {
     try {
       await organizer.processPending(settings);
       items = await db.loadItems();
+      pendingCompletions = await _loadActivePendingCompletions();
     } finally {
       _llmBusy = false;
       notifyListeners();
@@ -974,7 +1134,80 @@ class PendantController extends ChangeNotifier {
   Future<void> toggleItemDone(RingItem task) async {
     await organizer.toggleDone(task, items);
     items = await db.loadItems();
+    pendingCompletions = await _loadActivePendingCompletions();
     notifyListeners();
+  }
+
+  Future<void> confirmPendingCompletion(PendingCompletion p) async {
+    await organizer.confirmPendingCompletion(p, items);
+    items = await db.loadItems();
+    pendingCompletions = await _loadActivePendingCompletions();
+    notifyListeners();
+  }
+
+  Future<void> dismissPendingCompletion(String id) async {
+    await organizer.dismissPendingCompletion(id);
+    pendingCompletions = await _loadActivePendingCompletions();
+    notifyListeners();
+  }
+
+  Future<void> undoTaskCompletion(RingItem task) async {
+    await organizer.undoTaskCompletion(task, items);
+    items = await db.loadItems();
+    pendingCompletions = await _loadActivePendingCompletions();
+    notifyListeners();
+  }
+
+  RingItem? linkedCompletionLogFor(RingItem item) {
+    if (item.kind != 'task') return null;
+    for (var i = items.length - 1; i >= 0; i--) {
+      if (items[i].kind == 'log' && items[i].completes == item.id) {
+        return items[i];
+      }
+    }
+    return null;
+  }
+
+  RingItem? linkedTaskFor(RingItem item) {
+    if (item.completes == null) return null;
+    for (final i in items) {
+      if (i.id == item.completes && i.kind == 'task') return i;
+    }
+    return null;
+  }
+
+  Future<void> updateLinkedLogText(RingItem log, String newText) async {
+    final clean = newText.trim();
+    if (clean.isEmpty || clean == log.text) return;
+    await organizer.editItem(log, text: clean, kind: 'log');
+    items = await db.loadItems();
+    notifyListeners();
+  }
+
+  Future<void> resetAllRecords({
+    bool clearSlides = false,
+    bool clearVoiceprintToo = false,
+  }) async {
+    await db.clearAllRecords(clearSlides: clearSlides);
+    try {
+      final audioRoot = Directory(
+        p.join((await getApplicationDocumentsDirectory()).path, 'audio'),
+      );
+      if (await audioRoot.exists()) {
+        await audioRoot.delete(recursive: true);
+      }
+    } catch (_) {}
+    _passiveQueue.clear();
+    _passiveContext = '';
+    freshItemId = null;
+    heard = HeardBanner(
+      text: '对吊坠说「${settings.primaryWakeWord}」，再说想记的事。',
+      isDefault: true,
+    );
+    if (clearVoiceprintToo) {
+      clearVoiceprint();
+    }
+    await reloadAllData();
   }
 
   Future<void> deleteItem(int id) async {
@@ -1023,12 +1256,14 @@ class PendantController extends ChangeNotifier {
         notificationDetails: const NotificationDetails(
           android: AndroidNotificationDetails(
             'otolith_items',
-            '欧米记录通知',
+            'Teletine 记录通知',
             icon: 'ic_stat_teletine',
             largeIcon: DrawableResourceAndroidBitmap('ic_teletine_notification_large'),
             importance: Importance.high,
             priority: Priority.high,
             enableVibration: true,
+            // 锁屏默认不露出转写内容；解锁后可见（手表仍按系统设置同步）。
+            visibility: NotificationVisibility.private,
           ),
         ),
       );

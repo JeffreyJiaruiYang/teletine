@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../ble/pendant_controller.dart';
+import '../llm/local_llm.dart';
 import '../models/app_models.dart';
 import '../theme/paper_theme.dart';
 import 'common.dart';
@@ -38,16 +39,12 @@ class _OnboardingFlowState extends State<OnboardingFlow> {
   }
 
   Future<void> _checkAiCore() async {
-    try {
-      final s = await const MethodChannel('teletine/aicore').invokeMethod<String>('status');
-      if (!mounted) return;
-      setState(() {
-        _aiCore = s;
-        if (s != 'unavailable' && !c.settings.apiConfigured) _engine = 'aicore';
-      });
-    } catch (_) {
-      if (mounted) setState(() => _aiCore = 'unavailable');
-    }
+    final s = await const AiCoreLlm().status(timeout: const Duration(seconds: 30));
+    if (!mounted) return;
+    setState(() {
+      _aiCore = s;
+      if (s != 'unavailable' && !c.settings.apiConfigured) _engine = 'aicore';
+    });
   }
 
   void _changed() {
@@ -249,7 +246,7 @@ class _OnboardingFlowState extends State<OnboardingFlow> {
         PaperCard(
           pal: pal,
           grain: true,
-          child: Text('「欧米欧米，提醒我明天下午三点去银行」', style: pal.serifStyle(size: 17, height: 1.6)),
+          child: Text('「${widget.controller.settings.primaryWakeWord}，明天下午三点去银行」', style: pal.serifStyle(size: 17, height: 1.6)),
         ),
         const Spacer(),
         if (caught == null)

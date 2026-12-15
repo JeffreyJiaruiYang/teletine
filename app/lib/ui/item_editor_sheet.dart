@@ -12,10 +12,18 @@ class ItemEditorSheet extends StatefulWidget {
     required this.item,
     required this.palette,
     required this.onSave,
+    this.linkedLog,
+    this.linkedTaskTitle,
+    this.onUndoDone,
+    this.onSaveLinkedLog,
   });
 
   final RingItem item;
   final PaperPalette palette;
+  final RingItem? linkedLog;
+  final String? linkedTaskTitle;
+  final Future<void> Function()? onUndoDone;
+  final Future<void> Function(String text)? onSaveLinkedLog;
   final Future<void> Function(
     String text,
     String kind,
@@ -31,6 +39,7 @@ class ItemEditorSheet extends StatefulWidget {
 class _ItemEditorSheetState extends State<ItemEditorSheet> {
   late final TextEditingController _textCtrl;
   late final TextEditingController _whenCtrl;
+  TextEditingController? _linkedLogCtrl;
   late String _kind;
   late String _repeat;
   bool _saving = false;
@@ -40,6 +49,9 @@ class _ItemEditorSheetState extends State<ItemEditorSheet> {
     super.initState();
     _textCtrl = TextEditingController(text: widget.item.text);
     _whenCtrl = TextEditingController(text: widget.item.when ?? '');
+    if (widget.linkedLog != null) {
+      _linkedLogCtrl = TextEditingController(text: widget.linkedLog!.text);
+    }
     _kind =
         (widget.item.kind == 'task' ||
             widget.item.kind == 'log' ||
@@ -53,6 +65,7 @@ class _ItemEditorSheetState extends State<ItemEditorSheet> {
   void dispose() {
     _textCtrl.dispose();
     _whenCtrl.dispose();
+    _linkedLogCtrl?.dispose();
     super.dispose();
   }
 
@@ -225,6 +238,74 @@ class _ItemEditorSheetState extends State<ItemEditorSheet> {
                       ),
                     ),
                   ],
+                  // Linked completion note editor + 1-tap lossless Undo
+                  if (_linkedLogCtrl != null || widget.onUndoDone != null) ...[
+                    const SizedBox(height: 12),
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(11),
+                      decoration: BoxDecoration(
+                        color: pal.accentSoft.withValues(alpha: 0.55),
+                        border: Border.all(color: pal.accent.withValues(alpha: 0.35)),
+                        borderRadius: BorderRadius.circular(16),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Icon(Icons.task_alt_rounded, size: 15, color: pal.accent),
+                              const SizedBox(width: 5),
+                              Expanded(
+                                child: Text(
+                                  widget.linkedTaskTitle != null
+                                      ? '关联已完成任务：${widget.linkedTaskTitle}'
+                                      : '已完成${widget.item.doneAt != null ? ' · ${widget.item.doneAt}' : ''}',
+                                  style: pal.typeStyle(size: 11.5, color: pal.accent, weight: FontWeight.w700),
+                                ),
+                              ),
+                            ],
+                          ),
+                          if (_linkedLogCtrl != null) ...[
+                            const SizedBox(height: 8),
+                            Text('完成记录（可修改保存）', style: pal.typeStyle(size: 10.5, color: pal.muted)),
+                            const SizedBox(height: 4),
+                            TextField(
+                              controller: _linkedLogCtrl,
+                              maxLines: 2,
+                              minLines: 1,
+                              style: pal.serifStyle(size: 13.5),
+                              decoration: InputDecoration(
+                                isDense: true,
+                                filled: true,
+                                fillColor: pal.paper,
+                                contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                                border: OutlineInputBorder(
+                                  borderRadius: BorderRadius.circular(12),
+                                  borderSide: BorderSide.none,
+                                ),
+                              ),
+                            ),
+                          ],
+                          if (widget.onUndoDone != null) ...[
+                            const SizedBox(height: 8),
+                            HairlineButton(
+                              label: '撤回完成状态（恢复待办并保留原记录）',
+                              palette: pal,
+                              secondary: true,
+                              onPressed: _saving
+                                  ? null
+                                  : () async {
+                                      setState(() => _saving = true);
+                                      await widget.onUndoDone!();
+                                      if (context.mounted) Navigator.pop(context);
+                                    },
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                  ],
                   // Traceable provenance: original spoken words + edit history
                   if (widget.item.said.isNotEmpty ||
                       widget.item.history.isNotEmpty) ...[
@@ -284,6 +365,12 @@ class _ItemEditorSheetState extends State<ItemEditorSheet> {
                                     _whenCtrl.text,
                                     _repeat,
                                   );
+                                  if (_linkedLogCtrl != null &&
+                                      widget.onSaveLinkedLog != null) {
+                                    await widget.onSaveLinkedLog!(
+                                      _linkedLogCtrl!.text,
+                                    );
+                                  }
                                   if (context.mounted) Navigator.pop(context);
                                 },
                         ),

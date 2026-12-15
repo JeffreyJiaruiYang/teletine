@@ -14,6 +14,8 @@ class ModelPaths {
     required this.senseVoiceModel,
     required this.senseVoiceTokens,
     this.speakerModel,
+    this.speakerModelKind,
+    this.diarizationModel,
     this.denoiserModel,
     this.audioTagModel,
     this.audioTagLabels,
@@ -23,9 +25,19 @@ class ModelPaths {
   final String senseVoiceModel;
   final String senseVoiceTokens;
   final String? speakerModel;
+  /// 'eres2net' | 'campplus' | null
+  final String? speakerModelKind;
+  /// Optional pyannote-segmentation-3-0 ONNX model for splitting multi-speaker turns
+  final String? diarizationModel;
   final String? denoiserModel;
   final String? audioTagModel;
   final String? audioTagLabels;
+
+  String get speakerModelLabel => switch (speakerModelKind) {
+        'eres2net' => 'ERes2Net',
+        'campplus' => 'CAM++',
+        _ => '未安装',
+      };
 
   bool get asrReady =>
       File(sileroVad).existsSync() &&
@@ -34,6 +46,9 @@ class ModelPaths {
 
   bool get speakerReady =>
       speakerModel != null && File(speakerModel!).existsSync();
+
+  bool get diarizationReady =>
+      diarizationModel != null && File(diarizationModel!).existsSync();
 }
 
 class ModelDownloadProgress {
@@ -102,14 +117,24 @@ class ModelManager {
       ],
     ),
     _ModelSpec(
-      label: 'CAM++ 声纹模型 (28 MB)',
-      relPath: 'campplus_zh.onnx',
-      minBytes: 10 * 1024 * 1024,
+      label: 'ERes2Net 声纹模型 (38 MB)',
+      relPath: 'eres2net_base_zh.onnx',
+      minBytes: 20 * 1024 * 1024,
       optional: true,
       urls: [
-        'https://hf-mirror.com/csukuangfj/speaker-embedding-models/resolve/main/3dspeaker_speech_campplus_sv_zh-cn_16k-common.onnx',
-        'https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/3dspeaker_speech_campplus_sv_zh-cn_16k-common.onnx',
-        'https://huggingface.co/csukuangfj/speaker-embedding-models/resolve/main/3dspeaker_speech_campplus_sv_zh-cn_16k-common.onnx',
+        'https://hf-mirror.com/csukuangfj/speaker-embedding-models/resolve/main/3dspeaker_speech_eres2net_base_sv_zh-cn_3dspeaker_16k.onnx',
+        'https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/3dspeaker_speech_eres2net_base_sv_zh-cn_3dspeaker_16k.onnx',
+        'https://huggingface.co/csukuangfj/speaker-embedding-models/resolve/main/3dspeaker_speech_eres2net_base_sv_zh-cn_3dspeaker_16k.onnx',
+      ],
+    ),
+    _ModelSpec(
+      label: 'Pyannote 对话切割模型 (6 MB)',
+      relPath: 'pyannote-segmentation-3-0/model.onnx',
+      minBytes: 4 * 1024 * 1024,
+      optional: true,
+      urls: [
+        'https://hf-mirror.com/csukuangfj/sherpa-onnx-pyannote-segmentation-3-0/resolve/main/model.onnx',
+        'https://huggingface.co/csukuangfj/sherpa-onnx-pyannote-segmentation-3-0/resolve/main/model.onnx',
       ],
     ),
   ];
@@ -150,7 +175,21 @@ class ModelManager {
 
   Future<ModelPaths> resolvePaths() async {
     final dir = await _baseDir();
-    final spk = p.join(dir.path, 'campplus_zh.onnx');
+    final eres = File(p.join(dir.path, 'eres2net_base_zh.onnx'));
+    final camp = File(p.join(dir.path, 'campplus_zh.onnx'));
+    String? spkPath;
+    String? spkKind;
+    if (eres.existsSync() && eres.lengthSync() >= 20 * 1024 * 1024) {
+      spkPath = eres.path;
+      spkKind = 'eres2net';
+    } else if (camp.existsSync() && camp.lengthSync() >= 10 * 1024 * 1024) {
+      spkPath = camp.path;
+      spkKind = 'campplus';
+    }
+    final diar = File(p.join(dir.path, 'pyannote-segmentation-3-0', 'model.onnx'));
+    final diarPath = (diar.existsSync() && diar.lengthSync() >= 4 * 1024 * 1024)
+        ? diar.path
+        : null;
     final gtcrn = await ensureGtcrnModelFile(dir.path);
     final cedModel = await _ensureBundledAsset(
       'assets/models/ced-tiny/model.int8.onnx',
@@ -166,7 +205,9 @@ class ModelManager {
       sileroVad: p.join(dir.path, 'silero_vad.onnx'),
       senseVoiceModel: p.join(dir.path, 'sense-voice', 'model.int8.onnx'),
       senseVoiceTokens: p.join(dir.path, 'sense-voice', 'tokens.txt'),
-      speakerModel: File(spk).existsSync() ? spk : null,
+      speakerModel: spkPath,
+      speakerModelKind: spkKind,
+      diarizationModel: diarPath,
       denoiserModel: gtcrn,
       audioTagModel: cedModel,
       audioTagLabels: cedLabels,

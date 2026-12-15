@@ -98,6 +98,11 @@ class LocalDb {
   // ---------------- Settings ----------------
   Future<AppSettings> loadSettings() async {
     final prefs = await SharedPreferences.getInstance();
+    final savedSpeaker = prefs.getString('tr_speaker');
+    final trSpeaker = (savedSpeaker == 'all' || savedSpeaker == 'me' || savedSpeaker == 'others')
+        ? savedSpeaker!
+        : ((prefs.getBool('tr_mine') ?? false) ? 'me' : 'all');
+    final savedWake = prefs.getString('wake_words');
     return AppSettings(
       apiBaseUrl:
           prefs.getString('api_base_url') ?? 'https://api.deepseek.com/v1',
@@ -106,10 +111,18 @@ class LocalDb {
       passiveEnabled: prefs.getBool('passive_enabled') ?? true,
       notifyEnabled: prefs.getBool('notify_enabled') ?? true,
       voiceCheckEnabled: prefs.getBool('voice_check_enabled') ?? true,
+      speakerThreshold:
+          (prefs.getDouble('speaker_threshold') ?? kDefaultSpeakerThreshold)
+              .clamp(0.22, 0.62)
+              .toDouble(),
+      wakeWords: (savedWake == null || savedWake.trim().isEmpty)
+          ? kDefaultWakeWords
+          : savedWake.trim(),
       trLite: prefs.getBool('tr_lite') ?? false,
-      trMine: prefs.getBool('tr_mine') ?? false,
+      trSpeaker: trSpeaker,
       keepAudio: prefs.getBool('keep_audio') ?? false,
       keepAudioDays: prefs.getInt('keep_audio_days') ?? 3,
+      complianceAck: prefs.getBool('compliance_ack_v1') ?? false,
     );
   }
 
@@ -121,10 +134,49 @@ class LocalDb {
     await prefs.setBool('passive_enabled', s.passiveEnabled);
     await prefs.setBool('notify_enabled', s.notifyEnabled);
     await prefs.setBool('voice_check_enabled', s.voiceCheckEnabled);
+    await prefs.setDouble('speaker_threshold', s.speakerThreshold);
+    await prefs.setString(
+      'wake_words',
+      s.wakeWords.trim().isEmpty ? kDefaultWakeWords : s.wakeWords.trim(),
+    );
     await prefs.setBool('tr_lite', s.trLite);
+    await prefs.setString('tr_speaker', s.trSpeaker);
     await prefs.setBool('tr_mine', s.trMine);
     await prefs.setBool('keep_audio', s.keepAudio);
     await prefs.setInt('keep_audio_days', s.keepAudioDays);
+    await prefs.setBool('compliance_ack_v1', s.complianceAck);
+  }
+
+  // ---------------- Pending Completion Suggestions (48h TTL) ----------------
+  Future<List<PendingCompletion>> loadPendingCompletions() async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString('pending_completions_v1');
+    if (raw == null || raw.isEmpty) return [];
+    try {
+      final list = jsonDecode(raw) as List;
+      final cutoff = DateTime.now()
+          .subtract(const Duration(hours: 48))
+          .millisecondsSinceEpoch;
+      final valid = list
+          .whereType<Map>()
+          .map((m) => PendingCompletion.fromJson(Map<String, dynamic>.from(m)))
+          .where((p) => p.id.isNotEmpty && p.createdAtMs >= cutoff)
+          .toList();
+      if (valid.length != list.length) {
+        await savePendingCompletions(valid);
+      }
+      return valid;
+    } catch (_) {
+      return [];
+    }
+  }
+
+  Future<void> savePendingCompletions(List<PendingCompletion> list) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(
+      'pending_completions_v1',
+      jsonEncode(list.map((e) => e.toJson()).toList()),
+    );
   }
 
   // ---------------- Items ----------------
@@ -186,6 +238,26 @@ class LocalDb {
       audioPath: line.audioPath,
       emotion: line.emotion,
       event: line.event,
+    );
+  }
+
+  Future<void> updateTranscriptText(int id, String text) async {
+    final d = await db;
+    await d.update('transcripts', {'text': text}, where: 'id = ?', whereArgs: [id]);
+  }
+
+  Future<void> deleteTranscript(int id) async {
+    final d = await db;
+    await d.delete('transcripts', where: 'id = ?', whereArgs: [id]);
+  }
+
+  Future<void> updateTranscriptSpeaker(int id, {required bool me}) async {
+    final d = await db;
+    await d.update(
+      'transcripts',
+      {'me': me ? 1 : 0},
+      where: 'id = ?',
+      whereArgs: [id],
     );
   }
 
@@ -308,6 +380,23 @@ class LocalDb {
       out[r['day'] as String] = (r['c'] as num).toInt();
     }
     return out;
+  }
+
+  // ---------------- Reset / Fresh Start ----------------
+  /// Clears recorded items, transcripts, daily diary cache, pending suggestions (and optionally slide hits).
+  /// Preserves settings, API config, wake words, companion style, and downloaded offline models.
+  Future<void> clearAllRecords({bool clearSlides = false}) async {
+    final d = await db;
+    await d.transaction((txn) async {
+      await txn.delete('items');
+      await txn.delete('transcripts');
+      await txn.delete('day_cache');
+      if (clearSlides) {
+        await txn.delete('slide_hits');
+      }
+    });
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove('pending_completions_v1');
   }
 
   // ---------------- Battery Log ----------------

@@ -9,6 +9,7 @@ import 'package:permission_handler/permission_handler.dart';
 import 'ble/pendant_controller.dart';
 import 'theme/paper_theme.dart';
 import 'ui/home_screen.dart';
+import 'ui/v2/biscuit_home.dart';
 import 'ui/onboarding.dart';
 
 final controller = PendantController();
@@ -124,7 +125,9 @@ class _OtolithAppState extends State<OtolithApp> {
               controller: controller,
               child: const bool.fromEnvironment('AUDIO_LAB')
                   ? AudioLab(controller: controller)
-                  : HomeScreen(controller: controller),
+                  : const bool.fromEnvironment('LEGACY_HOME')
+                  ? HomeScreen(controller: controller)
+                  : BiscuitHome(controller: controller),
             ),
           ),
         );

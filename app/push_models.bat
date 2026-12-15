@@ -27,9 +27,18 @@ if exist "%MODEL_SRC%\sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2025-09-09\mo
     echo [WARN] SenseVoice model not found in %MODEL_SRC%
 )
 
-if exist "%MODEL_SRC%\campplus_zh.onnx" (
+if exist "%MODEL_SRC%\eres2net_base_zh.onnx" (
+    echo [Teletine] Pushing ERes2Net speaker model (~38 MB)...
+    "%ADB%" push "%MODEL_SRC%\eres2net_base_zh.onnx" "%DEST%/eres2net_base_zh.onnx"
+) else if exist "%MODEL_SRC%\campplus_zh.onnx" (
     echo [Teletine] Pushing CAM++ speaker model (~28 MB)...
     "%ADB%" push "%MODEL_SRC%\campplus_zh.onnx" "%DEST%/campplus_zh.onnx"
+)
+
+if exist "%MODEL_SRC%\sherpa-onnx-pyannote-segmentation-3-0\model.onnx" (
+    echo [Teletine] Pushing Pyannote speaker diarization model (~6 MB)...
+    "%ADB%" shell mkdir -p "%DEST%/pyannote-segmentation-3-0"
+    "%ADB%" push "%MODEL_SRC%\sherpa-onnx-pyannote-segmentation-3-0\model.onnx" "%DEST%/pyannote-segmentation-3-0/model.onnx"
 )
 
 echo.

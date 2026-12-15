@@ -104,7 +104,7 @@ Float32List normalizePlaybackAudio(Float32List samples, {double target = 0.72, d
 }
 
 /// Reads 16-bit mono PCM samples from a standard WAV file into float32 [-1, 1].
-(Float32List, int)? _readPcm16Wav(Uint8List bytes) {
+(Float32List, int)? readPcm16Wav(Uint8List bytes) {
   if (bytes.length < 44) return null;
   final bd = ByteData.sublistView(bytes);
   // Locate 'fmt ' and 'data' chunks cleanly
@@ -150,7 +150,7 @@ Future<String> ensureCleanPlaybackWav(String rawWavPath, String? gtcrnModelPath)
   try {
     final ok = await Isolate.run<bool>(() {
       final rawBytes = File(rawWavPath).readAsBytesSync();
-      final parsed = _readPcm16Wav(rawBytes);
+      final parsed = readPcm16Wav(rawBytes);
       if (parsed == null) return false;
       final (samples, sr) = parsed;
       if (samples.isEmpty) return false;

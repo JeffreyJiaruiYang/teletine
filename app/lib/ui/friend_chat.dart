@@ -20,7 +20,8 @@ Future<void> _chat(
       builder: (_) => SearchPage(
         store: controller.db,
         palette: pal,
-        mine: controller.settings.trMine,
+        controller: controller,
+        speaker: controller.settings.trSpeaker,
         moment: picked,
       ),
     ),
