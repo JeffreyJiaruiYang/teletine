@@ -258,8 +258,10 @@ class _BiscuitHomeState extends State<BiscuitHome> {
               ),
               if (connected && c.battery != null) ...[
                 const SizedBox(width: 6),
+                if (c.batteryCharging)
+                  Icon(Icons.battery_charging_full_rounded, size: 14, color: pal.ink),
                 Text(
-                  '${c.battery}%${c.batteryCharging ? '⚡' : ''}',
+                  '${c.battery}%',
                   style: pal.typeStyle(size: 12, color: pal.ink),
                 ),
               ],

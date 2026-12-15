@@ -42,6 +42,7 @@ flutter:
     - assets/blobmoji/
     - assets/models/gtcrn_simple.onnx
     - assets/models/ced-tiny/
+    - assets/licenses/
   fonts:
     - family: IM Fell English
       fonts:

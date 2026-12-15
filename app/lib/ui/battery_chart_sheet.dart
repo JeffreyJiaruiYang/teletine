@@ -117,122 +117,50 @@ String _formatHours(double h) {
 }
 
 /// Editorial paper-and-ink Battery Curve Modal Sheet (triggered by tapping `%` in telemetry strip).
-class BatteryChartSheet extends StatelessWidget {
-  const BatteryChartSheet({
+/// 「剩余约 x 小时」：给设备页状态卡用。没有足够数据时为 null。
+String? batteryRemainingText(List<BatteryPoint> history, int? currentPercent) {
+  final stats = estimateBatteryDrain(history, currentPercent);
+  if (stats == null) return null;
+  return '约 ${stats.drainPerHour.toStringAsFixed(1)}%/小时 · 还能用约 ${_formatHours(stats.remainingHours)}'
+      '（满电约 ${_formatHours(stats.fullLifeHours)}）';
+}
+
+/// 最近 48 小时电量折线，直接嵌在设备页里（不再单独弹窗）。
+class BatteryChartView extends StatelessWidget {
+  const BatteryChartView({
     super.key,
     required this.palette,
-    required this.currentPercent,
-    required this.charging,
     required this.history,
+    this.height = 120,
   });
 
   final PaperPalette palette;
-  final int? currentPercent;
-  final bool charging;
   final List<BatteryPoint> history;
+  final double height;
 
   @override
   Widget build(BuildContext context) {
-    final stats = estimateBatteryDrain(history, currentPercent);
-    return ClipRRect(
-      borderRadius: const BorderRadius.vertical(top: Radius.circular(30)),
-      child: PaperGrainSurface(
-        palette: palette,
-        child: SafeArea(
-          top: false,
-          child: Container(
-            decoration: BoxDecoration(
-              border: Border(top: BorderSide(color: palette.line, width: 1)),
-            ),
-            padding: const EdgeInsets.fromLTRB(18, 14, 18, 20),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Text(
-                      '吊坠电量轨迹',
-                      style: palette.serifStyle(
-                        size: 16,
-                        weight: FontWeight.w600,
-                      ),
-                    ),
-                    Row(
-                      children: [
-                        Text(
-                          currentPercent == null
-                              ? '— %'
-                              : '${charging ? '⚡ ' : ''}$currentPercent %',
-                          style: palette.typeStyle(
-                            size: 13,
-                            color: charging ? palette.accent : palette.ink,
-                            weight: FontWeight.w700,
-                          ),
-                        ),
-                        const SizedBox(width: 12),
-                        GestureDetector(
-                          onTap: () => Navigator.pop(context),
-                          child: Text('×', style: palette.typeStyle(size: 18)),
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  charging
-                      ? '检测到电量持续回升，正在充电'
-                      : '最近 48 小时记录（每 2 分钟采样 · 虚线为关机/断开）',
-                  style: palette.typeStyle(size: 11),
-                ),
-                if (stats != null && !charging) ...[
-                  const SizedBox(height: 8),
-                  Container(
-                    width: double.infinity,
-                    padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
-                    decoration: BoxDecoration(
-                      color: palette.accentSoft,
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    child: Text(
-                      '按当前走势（约 ${stats.drainPerHour.toStringAsFixed(1)}%/h），剩余电量预计还可用约 ${_formatHours(stats.remainingHours)}（满电约 ${_formatHours(stats.fullLifeHours)}）',
-                      style: palette.typeStyle(size: 11, color: palette.ink),
-                    ),
-                  ),
-                ],
-                const SizedBox(height: 12),
-                Container(
-                  height: 160,
-                  width: double.infinity,
-                  padding: const EdgeInsets.fromLTRB(8, 10, 10, 8),
-                  decoration: BoxDecoration(
-                    color: palette.paper.withValues(alpha: 0.6),
-                    border: Border.all(color: palette.line, width: 1),
-                    borderRadius: BorderRadius.circular(16),
-                  ),
-                  child: history.length < 2
-                      ? Center(
-                          child: Text(
-                            history.isEmpty
-                                ? '连接吊坠后开始记录电量曲线'
-                                : '已有 1 个采样点（${history.first.percent}%），稍后生成曲线',
-                            style: palette.typeStyle(size: 11.5),
-                          ),
-                        )
-                      : CustomPaint(
-                          painter: _BatteryLinePainter(
-                            points: history,
-                            palette: palette,
-                          ),
-                        ),
-                ),
-              ],
-            ),
-          ),
-        ),
+    return Container(
+      height: height,
+      width: double.infinity,
+      padding: const EdgeInsets.fromLTRB(8, 10, 10, 8),
+      decoration: BoxDecoration(
+        color: palette.paper.withValues(alpha: 0.6),
+        border: Border.all(color: palette.line, width: 1),
+        borderRadius: BorderRadius.circular(14),
       ),
+      child: history.length < 2
+          ? Center(
+              child: Text(
+                history.isEmpty
+                    ? '连接吊坠后开始记录电量曲线'
+                    : '已有 1 个采样点（${history.first.percent}%），稍后生成曲线',
+                style: palette.typeStyle(size: 11.5),
+              ),
+            )
+          : CustomPaint(
+              painter: _BatteryLinePainter(points: history, palette: palette),
+            ),
     );
   }
 }

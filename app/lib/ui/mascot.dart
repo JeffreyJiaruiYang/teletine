@@ -27,6 +27,8 @@ class MascotFriend extends StatefulWidget {
     this.size = 132,
     this.completions = 0,
     this.onTap,
+    this.clock = DateTime.now,
+    this.tabHints = false,
   });
 
   final PendantController controller;
@@ -34,6 +36,9 @@ class MascotFriend extends StatefulWidget {
   final double size;
   final int completions;
   final VoidCallback? onTap;
+  final DateTime Function() clock;
+  /// 旧版带标签页的主页：切到某页时给这一页的提示，不主动聊。
+  final bool tabHints;
 
   @override
   State<MascotFriend> createState() => _MascotFriendState();
@@ -53,6 +58,12 @@ class _MascotFriendState extends State<MascotFriend> {
   Timer? _idleTimer;
   final _rnd = math.Random();
 
+  // 主动说话：开口不需要点击。话题 = 关心一句 + 近 30 天的片段 + 性格开场。
+  List<Moment> _moments = const [];
+  int _topic = 0;
+  bool _answered = false;
+  Timer? _talkTimer;
+
   PendantController get c => widget.controller;
 
   @override
@@ -62,6 +73,88 @@ class _MascotFriendState extends State<MascotFriend> {
     _lastLink = c.linkState;
     c.addListener(_changed);
     _scheduleIdleStretch();
+    unawaited(_loadMoments());
+    _scheduleTalk();
+  }
+
+  String get _preset => (widget.style ?? companion.value).look.id;
+
+  Future<void> _loadMoments() async {
+    try {
+      final now = widget.clock();
+      final found = await LocalSearch(c.db)
+          .moments(now: now, mine: c.settings.trMine);
+      if (mounted) setState(() => _moments = orderMoments(found, _preset, now));
+    } catch (_) {}
+  }
+
+  List<({Moment? m, Exchange? care})> get _topics => [
+    if (careLine(widget.clock()) case final care?) (m: null, care: care),
+    for (final m in _moments) (m: m, care: null),
+    (m: null, care: null),
+  ];
+
+  ({Moment? m, Exchange? care}) get _current {
+    final t = _topics;
+    return t[_topic % t.length];
+  }
+
+  // 旧版界面切到某个标签页时，仍给这一页的提示
+  bool get _tabHint =>
+      widget.tabHints && const {'log', 'memo', 'cal', 'said'}.contains(c.activeTab);
+
+  String _talkText() {
+    if (_tabHint) return _prompt();
+    final t = _current;
+    if (t.care != null) return _answered ? t.care!.response : t.care!.question;
+    final line = talkLine(_preset, t.m, widget.clock(), _answered);
+    return line.isEmpty ? _prompt() : line;
+  }
+
+  String? get _choice {
+    if (_answered) return null;
+    final t = _current;
+    return t.care?.choice ??
+        personalityLine(_preset, t.m, widget.clock())?.choice ??
+        (t.m != null ? '想起来了' : null);
+  }
+
+  void _nextTopic() {
+    setState(() {
+      _topic = (_topic + 1) % _topics.length;
+      _answered = false;
+    });
+    _scheduleTalk();
+  }
+
+  void _answer() {
+    setState(() => _answered = true);
+    // 接完话停一会儿，再换下一个话题
+    _scheduleTalk(const Duration(seconds: 40));
+  }
+
+  void _scheduleTalk([Duration? after]) {
+    _talkTimer?.cancel();
+    _talkTimer = Timer(after ?? Duration(seconds: 150 + _rnd.nextInt(150)), () {
+      if (!mounted) return;
+      unawaited(_loadMoments());
+      _nextTopic();
+    });
+  }
+
+  void _openDay(Moment m) {
+    final pal = PaperPalette.of(context);
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => SearchPage(
+          store: c.db,
+          palette: pal,
+          controller: c,
+          speaker: c.settings.trSpeaker,
+          moment: m,
+        ),
+      ),
+    );
   }
 
   @override
@@ -176,6 +269,7 @@ class _MascotFriendState extends State<MascotFriend> {
   @override
   void dispose() {
     c.removeListener(_changed);
+    _talkTimer?.cancel();
     _oneShotTimer?.cancel();
     _idleTimer?.cancel();
     _bubbleTimer?.cancel();
@@ -192,9 +286,12 @@ class _MascotFriendState extends State<MascotFriend> {
         switch (base) {
           'listen' => '我在听，慢慢说。',
           'think' => '等一下，我理一理…',
-          'sleep' => '等吊坠连上，我就醒啦。',
-          _ => _prompt(),
+          _ => _talkText(),
         };
+    final talking =
+        _bubble == null && !_tabHint && (base == 'idle' || base == 'sleep');
+    final topic = _current;
+    final choice = _choice;
     return LayoutBuilder(
       builder: (context, box) {
         final side = math.min(widget.size, box.maxWidth * .39);
@@ -265,6 +362,28 @@ class _MascotFriendState extends State<MascotFriend> {
                       style: widget.style,
                     ),
                   ),
+                  if (talking)
+                    Padding(
+                      padding: const EdgeInsets.only(left: 4, top: 2),
+                      child: Wrap(
+                        spacing: 2,
+                        children: [
+                          if (choice != null)
+                            TextButton(onPressed: _answer, child: Text(choice)),
+                          if (topic.m != null)
+                            TextButton(
+                              onPressed: () => _openDay(topic.m!),
+                              child: const Text('看看那天'),
+                            ),
+                          if (_topics.length > 1)
+                            TextButton(
+                              onPressed: _nextTopic,
+                              style: TextButton.styleFrom(foregroundColor: pal.muted),
+                              child: const Text('换一个'),
+                            ),
+                        ],
+                      ),
+                    ),
                 ],
               ),
             ),

@@ -123,6 +123,7 @@ class LocalDb {
       keepAudio: prefs.getBool('keep_audio') ?? false,
       keepAudioDays: prefs.getInt('keep_audio_days') ?? 3,
       complianceAck: prefs.getBool('compliance_ack_v1') ?? false,
+      imuCounting: prefs.getBool('imu_counting') ?? false,
     );
   }
 
@@ -145,6 +146,7 @@ class LocalDb {
     await prefs.setBool('keep_audio', s.keepAudio);
     await prefs.setInt('keep_audio_days', s.keepAudioDays);
     await prefs.setBool('compliance_ack_v1', s.complianceAck);
+    await prefs.setBool('imu_counting', s.imuCounting);
   }
 
   // ---------------- Pending Completion Suggestions (48h TTL) ----------------

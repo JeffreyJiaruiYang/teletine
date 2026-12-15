@@ -446,6 +446,7 @@ class AppSettings {
     this.keepAudio = false,
     this.keepAudioDays = 3,
     this.complianceAck = true,
+    this.imuCounting = false,
   });
 
   final String apiBaseUrl;
@@ -466,6 +467,8 @@ class AppSettings {
   final int keepAudioDays;
   /// 用户是否已阅读并确认一次性的隐私与合法使用告知
   final bool complianceAck;
+  /// 推牌计数用六轴（实验，费电）。默认关：吊坠里六轴休眠，只用声音计数。
+  final bool imuCounting;
 
   bool get trMine => trSpeaker == 'me';
 
@@ -519,6 +522,7 @@ class AppSettings {
     bool? keepAudio,
     int? keepAudioDays,
     bool? complianceAck,
+    bool? imuCounting,
   }) =>
       AppSettings(
         apiBaseUrl: apiBaseUrl ?? this.apiBaseUrl,
@@ -534,5 +538,6 @@ class AppSettings {
         keepAudio: keepAudio ?? this.keepAudio,
         keepAudioDays: keepAudioDays ?? this.keepAudioDays,
         complianceAck: complianceAck ?? this.complianceAck,
+        imuCounting: imuCounting ?? this.imuCounting,
       );
 }

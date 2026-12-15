@@ -47,7 +47,7 @@ class SherpaASR:
                 decoder=_find(d, "decoder*.onnx"), tokenizer=str(d / "tokenizer"),
                 num_threads=threads)   # 2026-12-11 去掉热词「欧米欧米」：它让噪音被转成唤醒词、也把别的词带偏
         elif kind == "sensevoice":
-            d = M / "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2025-09-09"
+            d = M / "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17"
             self.rec = so.OfflineRecognizer.from_sense_voice(
                 model=_find(d, "model.int8.onnx"), tokens=_find(d, "tokens.txt"),
                 language="zh", use_itn=True, num_threads=threads)

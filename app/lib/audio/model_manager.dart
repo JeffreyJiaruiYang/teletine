@@ -66,6 +66,11 @@ class ModelDownloadProgress {
       totalBytes > 0 ? (receivedBytes / totalBytes).clamp(0.0, 1.0) : null;
 }
 
+/// 官方 SenseVoiceSmall（FunAudioLLM / iic/SenseVoiceSmall）的 sherpa-onnx int8 转换版。
+/// 不再使用 2025-09-09 的粤语微调版（ASLP-lab WSYue-ASR）。
+/// 目录名和旧版不同，老用户升级后会重新下载 / 推送官方版。
+const kSenseVoiceDir = 'sense-voice-official';
+
 class _ModelSpec {
   const _ModelSpec({
     required this.label,
@@ -100,20 +105,20 @@ class ModelManager {
     ),
     _ModelSpec(
       label: 'SenseVoice 词表',
-      relPath: 'sense-voice/tokens.txt',
+      relPath: '$kSenseVoiceDir/tokens.txt',
       minBytes: 50 * 1024,
       urls: [
-        'https://hf-mirror.com/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2025-09-09/resolve/main/tokens.txt',
-        'https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2025-09-09/resolve/main/tokens.txt',
+        'https://hf-mirror.com/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/main/tokens.txt',
+        'https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/main/tokens.txt',
       ],
     ),
     _ModelSpec(
       label: 'SenseVoice 离线语音模型 (228 MB)',
-      relPath: 'sense-voice/model.int8.onnx',
+      relPath: '$kSenseVoiceDir/model.int8.onnx',
       minBytes: 100 * 1024 * 1024,
       urls: [
-        'https://hf-mirror.com/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2025-09-09/resolve/main/model.int8.onnx',
-        'https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2025-09-09/resolve/main/model.int8.onnx',
+        'https://hf-mirror.com/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/main/model.int8.onnx',
+        'https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/main/model.int8.onnx',
       ],
     ),
     _ModelSpec(
@@ -175,6 +180,16 @@ class ModelManager {
 
   Future<ModelPaths> resolvePaths() async {
     final dir = await _baseDir();
+    // 旧版装的是粤语微调版（WSYue-ASR）放在 sense-voice/；官方版就位后清掉，省 228 MB
+    final official = File(p.join(dir.path, kSenseVoiceDir, 'model.int8.onnx'));
+    final legacy = Directory(p.join(dir.path, 'sense-voice'));
+    if (official.existsSync() &&
+        official.lengthSync() >= 100 * 1024 * 1024 &&
+        legacy.existsSync()) {
+      try {
+        legacy.deleteSync(recursive: true);
+      } catch (_) {}
+    }
     final eres = File(p.join(dir.path, 'eres2net_base_zh.onnx'));
     final camp = File(p.join(dir.path, 'campplus_zh.onnx'));
     String? spkPath;
@@ -203,8 +218,8 @@ class ModelManager {
     );
     return ModelPaths(
       sileroVad: p.join(dir.path, 'silero_vad.onnx'),
-      senseVoiceModel: p.join(dir.path, 'sense-voice', 'model.int8.onnx'),
-      senseVoiceTokens: p.join(dir.path, 'sense-voice', 'tokens.txt'),
+      senseVoiceModel: p.join(dir.path, kSenseVoiceDir, 'model.int8.onnx'),
+      senseVoiceTokens: p.join(dir.path, kSenseVoiceDir, 'tokens.txt'),
       speakerModel: spkPath,
       speakerModelKind: spkKind,
       diarizationModel: diarPath,

@@ -102,3 +102,55 @@ Exchange? personalityLine(String preset, Moment? m, DateTime now) {
     ),
   };
 }
+
+/// 搭档对某个片段说的话（未回应时是开场，回应后是接话）。
+/// 主页气泡和「聊两句」面板共用。
+String talkLine(String preset, Moment? m, DateTime now, bool answered) {
+  final exchange = personalityLine(preset, m, now);
+  if (exchange != null) return answered ? exchange.response : exchange.question;
+  if (m == null) return '';
+  final when = m.when(now);
+  if (answered) {
+    return switch (m.topic) {
+      'Cat' || 'Dog' => '下次要是还能碰见它，替我打个招呼呀。',
+      'BGM' || 'Singing' => '要是能把这段日子做成歌单，我想把它排在第一首。',
+      '咖啡' || '奶茶' => '那我也想尝一小口。就一小口。',
+      '散步' || '公园' || '骑车' => '下回也带上我吧。我在口袋里就行。',
+      '磁铁' || '传感器' || '3d打印' => '等你做出来，我想当第一个试玩的。',
+      _ => '嘿，原来一小段记录，真的能把那一刻找回来。',
+    };
+  }
+  if (m.days > 1 && !m.sound) {
+    return '近 30 天里，有 ${m.days} 天的记录都提到「${m.word}」。最近一次是$when，还记得吗？';
+  }
+  return switch (m.topic) {
+    'Cat' => '$when，好像有一声喵。是哪只小猫路过了呀？',
+    'Dog' => '$when，好像有小狗在叫。是附近的小家伙吗？',
+    'Laughter' => '$when，好像有一阵笑声。还记得那会儿在笑什么吗？',
+    'Applause' => '$when，我听到像是掌声的声音。那会儿在庆祝什么吗？',
+    'BGM' => '$when，有一小段音乐。要是现在哼两句，还能接得上吗？',
+    'Singing' => '$when，好像有人在唱歌。你还记得是哪首吗？',
+    '咖啡' || '奶茶' => '$when那条关于${m.word}的记录，把我看馋了。你喜欢加冰吗？',
+    '磁铁' || '传感器' || '3d打印' => '$when的记录里有「${m.word}」。那会儿在琢磨什么新玩意儿呀？',
+    '日落' || '拍照' => '$when提到了${m.word}。那会儿的天是什么颜色呀？',
+    _ => '$when，我翻到「${m.word}」这几个字。你还记得当时的事吗？',
+  };
+}
+
+/// 按时间关心一句：饭点、深夜。不看任何录音内容。
+Exchange? careLine(DateTime now) {
+  final h = now.hour;
+  if (h >= 23 || h < 5) {
+    return (question: '这么晚还醒着呀。今天累不累？', choice: '有一点', response: '那就早点睡吧。我替你守着今天的记录。');
+  }
+  if (h >= 11 && h < 13) {
+    return (question: '中午啦，吃饭了没？', choice: '吃过了', response: '好。吃饱了，下午才有力气。');
+  }
+  if (h >= 17 && h < 19) {
+    return (question: '天快黑了。晚饭想吃什么？', choice: '还没想好', response: '那我先帮你想：热乎的就好。');
+  }
+  if (h >= 7 && h < 9) {
+    return (question: '早呀。早饭吃了吗？', choice: '吃了', response: '真棒。今天也慢慢来。');
+  }
+  return null;
+}

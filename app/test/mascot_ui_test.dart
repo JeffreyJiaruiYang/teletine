@@ -199,7 +199,6 @@ void main() {
         );
       }
       for (var i = 0; i < companionPresets.length; i++) {
-        if (i == bingbingIndex) continue;
         expect(await FriendStyle(preset: i, name: '豆豆').save(), isTrue);
         companion.value = const FriendStyle();
         await FriendStyle.load();
@@ -209,23 +208,34 @@ void main() {
     },
   );
 
-  test('An existing cat survives upgrade but cannot be reactivated from the picker', () async {
+  test('饼饼 survives upgrade and can be picked again', () async {
     SharedPreferences.setMockInitialValues({
       'teletine.friend.v2': <String>['4', '豆豆'],
     });
     await FriendStyle.load();
     expect(companion.value.name, '豆豆');
     expect(companion.value.look.id, 'bingbing');
-    await const FriendStyle().save();
+    expect(await const FriendStyle(preset: 0, name: '小麦').save(), isTrue);
     await FriendStyle.load();
-    expect(await FriendStyle(preset: bingbingIndex).save(), isFalse);
+    expect(companion.value.preset, 0);
+    expect(await const FriendStyle(preset: bingbingIndex).save(), isTrue);
+    await FriendStyle.load();
+    expect(companion.value.look.id, 'bingbing');
+  });
+
+  test('New users start with 饼饼', () async {
+    SharedPreferences.setMockInitialValues({});
+    await FriendStyle.load();
+    expect(companion.value.preset, bingbingIndex);
+    expect(companion.value.name, '饼饼');
   });
 
   testWidgets('Choose the cat directly from discovery', (t) async {
-    SharedPreferences.setMockInitialValues({});
+    SharedPreferences.setMockInitialValues({
+      'teletine.friend.v2': <String>['0', '小麦'],
+    });
     await FriendStyle.load();
     expect(companion.value.preset, 0);
-    expect(await FriendStyle(preset: bingbingIndex).save(), isFalse);
     await t.pumpWidget(
       const MaterialApp(home: Scaffold(body: AboutTeletine())),
     );
@@ -260,7 +270,10 @@ void main() {
       }
       return null;
     });
-    SharedPreferences.setMockInitialValues({});
+    // 这个用例验证旧版主页的控件，沿用「选过小麦」的老用户
+    SharedPreferences.setMockInitialValues({
+      'teletine.friend.v2': <String>['0', '小麦'],
+    });
     await FriendStyle.load();
     const capture = bool.fromEnvironment('SCREENSHOTS');
     if (capture) {
@@ -469,7 +482,7 @@ void main() {
     await t.tap(find.byType(Friend).first);
     await t.pump();
     await t.pump(const Duration(milliseconds: 500));
-    expect(find.text('饼饼'), findsNothing);
+    expect(find.text('饼饼'), findsOneWidget); // 饼饼常驻在搭档列表里
     await snap('locked');
     Future<void> settleSheet() async {
       await t.pump();
@@ -500,7 +513,7 @@ void main() {
     await FriendStyle.load();
     await t.tap(find.byType(Friend).first);
     await settleSheet();
-    expect(find.text('饼饼'), findsNothing);
+    expect(find.text('饼饼'), findsOneWidget);
     await snap('studio');
     Navigator.pop(t.element(find.text('就它了')));
     await settleSheet();
@@ -538,11 +551,15 @@ void main() {
     await t.tap(find.text('取消'));
     await t.pump();
     await t.pump(const Duration(milliseconds: 500));
-    await t.tap(find.byTooltip('声纹与设备'));
+    // 顶栏只剩一个状态图标，点开是设备页（二级页面）
+    expect(find.byTooltip('声纹与设备'), findsNothing);
+    await t.tap(find.byTooltip('设备'));
     await t.pump();
+    await t.pump(const Duration(milliseconds: 500));
     await snap('device');
-    expect(find.text('设备状态'), findsOneWidget);
-    Navigator.of(t.element(find.text('设备状态'))).pop();
+    expect(find.text('固件与设备'), findsOneWidget);
+    expect(find.textContaining('⚡'), findsNothing);
+    Navigator.of(t.element(find.text('固件与设备'))).pop();
     await t.pump();
     await t.pump(const Duration(milliseconds: 500));
     await t.tap(find.text('备忘'));

@@ -14,7 +14,6 @@ import 'package:flutter/services.dart';
 import '../ble/pendant_controller.dart';
 import '../models/app_models.dart';
 import '../theme/paper_theme.dart';
-import 'battery_chart_sheet.dart';
 import 'blobmoji.dart';
 import 'device_page.dart';
 import 'item_editor_sheet.dart';
@@ -169,21 +168,6 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  void _openBatteryChart(PaperPalette pal) {
-    final c = widget.controller;
-    showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: Colors.transparent,
-      builder: (_) => BatteryChartSheet(
-        palette: pal,
-        currentPercent: c.battery,
-        charging: c.batteryCharging,
-        history: c.batteryHistory,
-      ),
-    );
-  }
-
   void _openEditor(RingItem item, PaperPalette pal) {
     final c = widget.controller;
     final linkedLog = c.linkedCompletionLogFor(item);
@@ -322,6 +306,7 @@ class _HomeScreenState extends State<HomeScreen> {
                                 builder: (shown) => Padding(
                                   padding: const EdgeInsets.only(bottom: 19),
                                   child: MascotFriend(
+                                    tabHints: true,
                                     style: shown,
                                     completions: _completions,
                                     controller: c,
@@ -366,43 +351,34 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  void _openTools(PendantController c, PaperPalette pal) =>
+  /// 设备相关的东西都在设备页（二级页面），不再弹窗。
+  void _openDevice(PendantController c) => Navigator.push(
+        context,
+        MaterialPageRoute(builder: (_) => DevicePage(controller: c)),
+      );
+
+  void _openHeard(PendantController c, PaperPalette pal) =>
       showModalBottomSheet<void>(
         context: context,
-        isScrollControlled: true,
         backgroundColor: pal.card,
-        shape: const RoundedRectangleBorder(
-          borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
-        ),
+        showDragHandle: true,
         builder: (_) => SafeArea(
           child: ListenableBuilder(
             listenable: c,
             builder: (context, _) => SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  const SizedBox(height: 20),
-                  Text('设备状态', style: pal.headStyle(size: 19)),
-                  TextButton(
-                    onPressed: () => Navigator.push(
-                      context,
-                      MaterialPageRoute(
-                        builder: (_) => DevicePage(controller: c),
-                      ),
-                    ),
-                    child: const Text('设备详情'),
-                  ),
-                  const SizedBox(height: 12),
-                  _heardDetails(c, pal),
-                  _buildTelemetryBar(c, pal),
-                  _buildVoiceprintStrip(c, pal),
-                  _buildSlideDrawer(c, pal),
-                ],
-              ),
+              child: _heardDetails(c, pal),
             ),
           ),
         ),
       );
+
+  static IconData _batteryIcon(int? pct) {
+    if (pct == null) return Icons.bluetooth_connected_rounded;
+    if (pct <= 15) return Icons.battery_1_bar_rounded;
+    if (pct <= 40) return Icons.battery_3_bar_rounded;
+    if (pct <= 75) return Icons.battery_5_bar_rounded;
+    return Icons.battery_full_rounded;
+  }
 
   Widget _buildHeader(PendantController c, PaperPalette pal) {
     final linked = c.linkState == 'connected';
@@ -425,27 +401,13 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
           ),
           Tooltip(
-            message: '声纹与设备',
-            child: TextButton.icon(
-              onPressed: () => _openTools(c, pal),
-              style: TextButton.styleFrom(
-                padding: const EdgeInsets.symmetric(horizontal: 6),
-                foregroundColor: pal.ink,
-              ),
-              icon: const Icon(Icons.touch_app_rounded, size: 18),
-              label: Text(
-                '${c.slideToday.total}',
-                semanticsLabel: '今日推牌 ${c.slideToday.total} 次',
-                style: pal.serifStyle(size: 12, weight: FontWeight.w700),
-              ),
-            ),
-          ),
-          Material(
+            message: '设备',
+            child: Material(
             color: Colors.transparent,
             borderRadius: BorderRadius.circular(30),
             child: InkWell(
               borderRadius: BorderRadius.circular(30),
-              onTap: linked ? () => _openBatteryChart(pal) : c.manualReconnect,
+              onTap: () => _openDevice(c),
               child: Padding(
                 padding: const EdgeInsets.symmetric(
                   horizontal: 11,
@@ -454,11 +416,11 @@ class _HomeScreenState extends State<HomeScreen> {
                 child: Row(
                   children: [
                     Icon(
-                      linked
-                          ? (c.batteryCharging
-                                ? Icons.battery_charging_full_rounded
-                                : Icons.bluetooth_connected_rounded)
-                          : Icons.bluetooth_searching_rounded,
+                      !linked
+                          ? Icons.bluetooth_searching_rounded
+                          : c.batteryCharging
+                          ? Icons.battery_charging_full_rounded
+                          : _batteryIcon(c.battery),
                       color: pal.accent,
                       size: 16,
                     ),
@@ -466,9 +428,7 @@ class _HomeScreenState extends State<HomeScreen> {
                     Text(
                       linked
                           ? (c.battery == null ? '已连接' : '${c.battery}%')
-                          : c.linkState == 'disconnected'
-                          ? '重新连接'
-                          : '扫描中',
+                          : '未连接',
                       style: pal.serifStyle(
                         size: 12,
                         color: pal.accent,
@@ -479,6 +439,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 ),
               ),
             ),
+          ),
           ),
           IconButton(
             tooltip: '搜索与 AI 对话',
@@ -568,71 +529,6 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  // ---------------- Telemetry Bar: 00:00:00  %  IMU  LOST  API ----------------
-  Widget _buildTelemetryBar(PendantController c, PaperPalette pal) {
-    final batLabel = c.battery == null
-        ? '— %'
-        : '${c.batteryCharging ? '⚡' : ''}${c.battery} %';
-    final imuLabel = c.imuActive ? 'IMU ● 100HZ' : 'IMU —';
-    final apiLabel = c.settings.apiConfigured
-        ? '${c.settings.shortModelLabel} ●${c.pendingCount > 0 ? ' · ${c.pendingCount}' : ''}'
-        : 'API 未配${c.pendingCount > 0 ? ' · ${c.pendingCount}' : ''}';
-
-    return Container(
-      padding: const EdgeInsets.fromLTRB(16, 6, 16, 9),
-      decoration: BoxDecoration(
-        border: Border(bottom: BorderSide(color: pal.line, width: 1)),
-      ),
-      child: Wrap(
-        spacing: 14,
-        runSpacing: 10,
-        children: [
-          Text(
-            _fmtDuration(c.sessionSecs),
-            style: pal.typeStyle(size: 11, letterSpacing: 0.7),
-          ),
-          GestureDetector(
-            onTap: () => _openBatteryChart(pal),
-            behavior: HitTestBehavior.opaque,
-            child: Text(
-              batLabel,
-              style: pal.typeStyle(
-                size: 11,
-                color: c.batteryCharging ? pal.accent : pal.muted,
-                letterSpacing: 0.7,
-              ),
-            ),
-          ),
-          Text(
-            imuLabel,
-            style: pal.typeStyle(
-              size: 11,
-              color: c.imuActive ? pal.ink : pal.muted,
-              letterSpacing: 0.5,
-            ),
-          ),
-          Text(
-            'LOST ${c.lostPackets}',
-            style: pal.typeStyle(size: 11, letterSpacing: 0.6),
-          ),
-          GestureDetector(
-            onTap: () => _openSettings(pal),
-            behavior: HitTestBehavior.opaque,
-            child: Text(
-              apiLabel,
-              style: pal.typeStyle(
-                size: 11,
-                color: c.settings.apiConfigured ? pal.ink : pal.accent,
-                letterSpacing: 0.5,
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  // ---------------- Heard Status Strip + Quick Flash Note ----------------
   Widget _heardDetails(PendantController c, PaperPalette pal) {
     final h = c.heard;
     Widget content;
@@ -720,7 +616,7 @@ class _HomeScreenState extends State<HomeScreen> {
                       borderRadius: left,
                       child: InkWell(
                         borderRadius: left,
-                        onTap: () => _openTools(c, pal),
+                        onTap: () => _openHeard(c, pal),
                         child: Container(
                           constraints: const BoxConstraints(minHeight: 52),
                           padding: const EdgeInsets.symmetric(
@@ -1969,170 +1865,6 @@ class _HomeScreenState extends State<HomeScreen> {
           ),
         ),
       ),
-    );
-  }
-
-  // ---------------- Bottom Strip 1: Voiceprint ----------------
-  Widget _buildVoiceprintStrip(PendantController c, PaperPalette pal) {
-    String status;
-    if (c.enrollStatusText != null) {
-      status = c.enrollStatusText!;
-    } else if (!c.settings.voiceCheckEnabled) {
-      status = '声纹比对：关闭（谁说都算）';
-    } else if (!c.speakerModelAvailable) {
-      status = '声纹：未安装 ERes2Net / CAM++ 模型';
-    } else if (c.voiceprintMismatch) {
-      status = '声纹：已升级 ${c.speakerModelLabel}，请重新录入';
-    } else if (c.voiceEnrolled) {
-      status = '声纹：${c.speakerModelLabel} ✓（${c.voiceSampleCount} 样本 · 门槛 ${c.settings.speakerThreshold.toStringAsFixed(2)}）';
-    } else {
-      status = '声纹：未录入（${c.speakerModelLabel} 就绪）';
-    }
-
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-      decoration: BoxDecoration(
-        border: Border(top: BorderSide(color: pal.line, width: 1)),
-      ),
-      child: Row(
-        children: [
-          Expanded(
-            child: Text(
-              status,
-              style: pal.typeStyle(
-                size: 11.5,
-                letterSpacing: 0.2,
-                color: c.voiceprintMismatch ? pal.accent : pal.muted,
-              ),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-            ),
-          ),
-          const SizedBox(width: 8),
-          if (c.settings.voiceCheckEnabled) ...[
-            if (c.voiceEnrolled && !c.voiceprintMismatch) ...[
-              HairlineButton(
-                label: '补录',
-                palette: pal,
-                secondary: true,
-                compact: true,
-                onPressed: c.enrollingVoice
-                    ? null
-                    : () => c.startVoiceEnroll(append: true),
-              ),
-              const SizedBox(width: 6),
-            ],
-            HairlineButton(
-              label: c.voiceEnrolled ? '重录' : '录入声纹',
-              palette: pal,
-              compact: true,
-              filled: c.voiceprintMismatch,
-              onPressed: c.enrollingVoice
-                  ? null
-                  : () => c.startVoiceEnroll(append: false),
-            ),
-          ],
-        ],
-      ),
-    );
-  }
-
-  // ---------------- Bottom Strip 2: Collapsible Fidget Slider Drawer ----------------
-  Widget _buildSlideDrawer(PendantController c, PaperPalette pal) {
-    return StatefulBuilder(
-      builder: (context, update) {
-        final td = c.slideToday;
-        final parts = <String>[];
-        if (td.slide > 0) parts.add('推 ${td.slide}');
-        if (td.spin > 0) parts.add('旋 ${td.spin}');
-        if (td.slideQuiet > 0) parts.add('轻推 ${td.slideQuiet}');
-        final sub = parts.isNotEmpty ? '（${parts.join(' / ')}）' : '';
-        final summary = '今日推牌 ${td.total} 下$sub · 六轴+声音融合';
-
-        return Container(
-          width: double.infinity,
-          padding: const EdgeInsets.fromLTRB(16, 8, 16, 10),
-          decoration: BoxDecoration(
-            border: Border(top: BorderSide(color: pal.line, width: 1)),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              GestureDetector(
-                onTap: () => update(() => _slideDrawerOpen = !_slideDrawerOpen),
-                behavior: HitTestBehavior.opaque,
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 2),
-                  child: Row(
-                    children: [
-                      Icon(
-                        _slideDrawerOpen
-                            ? Icons.expand_less_rounded
-                            : Icons.expand_more_rounded,
-                        color: pal.accent,
-                      ),
-                      Expanded(
-                        child: Text(summary, style: pal.typeStyle(size: 12)),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-              if (_slideDrawerOpen) ...[
-                const SizedBox(height: 8),
-                Wrap(
-                  spacing: 6,
-                  runSpacing: 6,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  children: [
-                    Text(c.slideMetaText, style: pal.typeStyle(size: 11)),
-                    HairlineButton(
-                      label: '录入推/旋牌 15s',
-                      palette: pal,
-                      compact: true,
-                      onPressed: c.slideCalibrating
-                          ? null
-                          : () => c.startSlideCalibration('pos'),
-                    ),
-                    HairlineButton(
-                      label: '录入干扰 15s',
-                      palette: pal,
-                      secondary: true,
-                      compact: true,
-                      onPressed: c.slideCalibrating
-                          ? null
-                          : () => c.startSlideCalibration('neg'),
-                    ),
-                    HairlineButton(
-                      label: '重置',
-                      palette: pal,
-                      secondary: true,
-                      compact: true,
-                      onPressed: c.slideCalibrating ? null : c.resetSlideModel,
-                    ),
-                  ],
-                ),
-                if (c.slideLiveText.isNotEmpty) ...[
-                  const SizedBox(height: 6),
-                  Text(c.slideLiveText, style: pal.typeStyle(size: 10.5)),
-                ],
-                const SizedBox(height: 6),
-                if (c.slideDays.isEmpty)
-                  Text('${todayYmd()} · 0 下', style: pal.typeStyle(size: 11))
-                else
-                  ...c.slideDays.entries
-                      .take(5)
-                      .map(
-                        (e) => Text(
-                          '${e.key} · ${e.value} 下',
-                          style: pal.typeStyle(size: 11, height: 1.55),
-                        ),
-                      ),
-              ],
-            ],
-          ),
-        );
-      },
     );
   }
 }

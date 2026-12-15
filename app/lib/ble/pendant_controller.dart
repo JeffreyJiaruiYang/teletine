@@ -17,6 +17,7 @@ import '../audio/speech_pipeline.dart';
 import '../llm/organizer_service.dart';
 import '../models/app_models.dart';
 import '../sensors/slide_fusion.dart';
+import '../sensors/sound_click.dart';
 import '../storage/local_db.dart';
 import 'opus_bundle.dart';
 
@@ -30,6 +31,11 @@ final _imuService = Uuid.parse('32403790-0000-1000-7450-BF445E5829A2');
 final _imuData = Uuid.parse('32403791-0000-1000-7450-BF445E5829A2');
 final _batteryService = Uuid.parse('180F');
 final _batteryLevel = Uuid.parse('2A19');
+final _disService = Uuid.parse('180A');
+final _disFirmware = Uuid.parse('2A26');
+
+/// 这版 app 配套的吊坠固件。设备页拿它和吊坠报上来的版本比。
+const kRecommendedFirmware = '2.0.11-tb2-led6';
 // Yuyin / Teletine encrypted control service (write 0x01 = unbind owner)
 final _ctrlService = Uuid.parse('5975796E-0000-4000-8000-000000000000');
 final _ctrlChar = Uuid.parse('5975796E-0001-4000-8000-000000000000');
@@ -70,6 +76,7 @@ class PendantController extends ChangeNotifier {
 
   late FusionModel _fusionModel;
   late SlideFusionDetector _slideDetector;
+  final _soundClicks = SoundClickDetector();
 
   // Settings & models
   AppSettings settings = const AppSettings();
@@ -100,6 +107,10 @@ class PendantController extends ChangeNotifier {
   bool batteryCharging = false;
   int? _battValley;
   int? _battPeak;
+  /// 吊坠报上来的固件版本（设备信息服务），读不到时为 null
+  String? firmwareVersion;
+  int _lastBattSaveMs = 0;
+  bool _lastBattSavedCharging = false;
   final List<int> _battRecentRaw = [];
   bool bleEncrypted = false;
   bool _unbindPaused = false;
@@ -262,8 +273,27 @@ class PendantController extends ChangeNotifier {
     return active;
   }
 
+  /// 六轴只在用户打开「六轴计数（实验）」时订阅；不订阅时固件让六轴休眠。
+  void _subscribeImu(String id) {
+    _imuSub?.cancel();
+    _imuSub = null;
+    imuActive = false;
+    if (!settings.imuCounting) return;
+    _imuSub = _ble
+        .subscribeToCharacteristic(QualifiedCharacteristic(
+          serviceId: _imuService,
+          characteristicId: _imuData,
+          deviceId: id,
+        ))
+        .listen(_onImuPacket, onError: (_) {
+          imuActive = false;
+          notifyListeners();
+        });
+  }
+
   Future<void> updateSettings(AppSettings next) async {
     final prevKeepDays = settings.keepAudioDays;
+    final imuChanged = next.imuCounting != settings.imuCounting;
     settings = next;
     await db.saveSettings(next);
     _speech.setVoiceCheckEnabled(next.voiceCheckEnabled);
@@ -277,6 +307,8 @@ class PendantController extends ChangeNotifier {
       );
     }
     if (next.keepAudioDays != prevKeepDays || !next.keepAudio) unawaited(pruneAudio(next));
+    final id = _connectedId;
+    if (imuChanged && id != null) _subscribeImu(id);
     notifyListeners();
     if (next.apiConfigured && pendingCount > 0) {
       unawaited(flushPending());
@@ -527,6 +559,7 @@ class PendantController extends ChangeNotifier {
     _battValley = null;
     _battPeak = null;
     _battRecentRaw.clear();
+    firmwareVersion = null;
     bleEncrypted = false;
     imuActive = false;
     linkState = 'disconnected';
@@ -595,23 +628,26 @@ class PendantController extends ChangeNotifier {
           }
         }, onError: (_) {});
 
-    _imuSub?.cancel();
-    imuActive = false;
-    _imuSub = _ble
-        .subscribeToCharacteristic(QualifiedCharacteristic(
-          serviceId: _imuService,
-          characteristicId: _imuData,
-          deviceId: id,
-        ))
-        .listen(_onImuPacket, onError: (_) {
-          imuActive = false;
-          notifyListeners();
-        });
+    _subscribeImu(id);
+
+    unawaited(_readFirmwareVersion(id));
 
     _batteryTimer?.cancel();
     await _readBattery(id);
     _batteryTimer =
-        Timer.periodic(const Duration(minutes: 2), (_) => _readBattery(id));
+        Timer.periodic(const Duration(seconds: 30), (_) => _readBattery(id));
+  }
+
+  Future<void> _readFirmwareVersion(String id) async {
+    try {
+      final v = await _ble.readCharacteristic(QualifiedCharacteristic(
+        serviceId: _disService,
+        characteristicId: _disFirmware,
+        deviceId: id,
+      ));
+      firmwareVersion = String.fromCharCodes(v).trim();
+      notifyListeners();
+    } catch (_) {}
   }
 
   Future<void> _readBattery(String id) async {
@@ -635,10 +671,10 @@ class PendantController extends ChangeNotifier {
         _battValley = _battValley == null ? smooth : (smooth < _battValley! ? smooth : _battValley!);
         _battPeak = _battPeak == null ? smooth : (smooth > _battPeak! ? smooth : _battPeak!);
 
-        // Only enter charging when battery genuinely climbs >= 4% above recent valley
-        // (immune to ±1~3% XIAO ADC jitter during BLE radio bursts)
+        // 电量比最低点回升 >= 4% 才算充电。只看平滑后的值：
+        // 单次 ADC 跳变（蓝牙发射时电压抖动）不再让它误报充电。
         if (!batteryCharging) {
-          if (smooth - _battValley! >= 4 || (battery != null && raw - battery! >= 5)) {
+          if (smooth - _battValley! >= 4) {
             batteryCharging = true;
             _battPeak = smooth;
           }
@@ -655,8 +691,14 @@ class PendantController extends ChangeNotifier {
             : smooth;
 
         battery = nextDisplay;
-        await db.insertBattery(nextDisplay, charging: batteryCharging);
-        batteryHistory = await db.loadBatteryHistory(hours: 48);
+        // 每 30 秒读一次电量，但曲线只每 2 分钟（或充电状态变化时）存一个点
+        final now = DateTime.now().millisecondsSinceEpoch;
+        if (now - _lastBattSaveMs >= 115000 || batteryCharging != _lastBattSavedCharging) {
+          _lastBattSaveMs = now;
+          _lastBattSavedCharging = batteryCharging;
+          await db.insertBattery(nextDisplay, charging: batteryCharging);
+          batteryHistory = await db.loadBatteryHistory(hours: 48);
+        }
         notifyListeners();
       }
     } catch (_) {}
@@ -673,6 +715,7 @@ class PendantController extends ChangeNotifier {
     _battValley = null;
     _battPeak = null;
     _battRecentRaw.clear();
+    firmwareVersion = null;
     bleEncrypted = false;
     imuActive = false;
     linkState = 'disconnected';
@@ -822,7 +865,14 @@ class PendantController extends ChangeNotifier {
         _rmsAccum += rms;
         _rmsCount++;
 
-        _slideDetector.feedAudio(pcm);
+        if (settings.imuCounting) {
+          _slideDetector.feedAudio(pcm);
+        } else {
+          for (final h in _soundClicks.feed(pcm)) {
+            slideLiveText = '刚刚听到：推牌（声音计数 · 置信 ${(h.conf * 100).round()}%）';
+            unawaited(_recordSlideHit(h));
+          }
+        }
         _speech.feedPcm16(pcm);
 
         if (_enrollNeeded > 0 && !replayGate.muted) {

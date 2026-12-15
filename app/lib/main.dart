@@ -2,6 +2,7 @@ import 'ui/companion.dart';
 import 'ui/audio_lab.dart';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_foreground_task/flutter_foreground_task.dart';
 import 'package:permission_handler/permission_handler.dart';
@@ -28,6 +29,11 @@ class _KeepAliveTask extends TaskHandler {
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  // FunASR 模型许可要求署名并保留模型名：把原文放进「全部许可全文」页
+  LicenseRegistry.addLicense(() async* {
+    final text = await rootBundle.loadString('assets/licenses/FUNASR_MODEL_LICENSE.txt');
+    yield LicenseEntryWithLineBreaks(['SenseVoiceSmall (FunASR Model License v1.1)'], text);
+  });
   FlutterForegroundTask.initCommunicationPort();
   await FriendStyle.load();
   runApp(const OtolithApp());
@@ -125,9 +131,10 @@ class _OtolithAppState extends State<OtolithApp> {
               controller: controller,
               child: const bool.fromEnvironment('AUDIO_LAB')
                   ? AudioLab(controller: controller)
-                  : const bool.fromEnvironment('LEGACY_HOME')
-                  ? HomeScreen(controller: controller)
-                  : BiscuitHome(controller: controller),
+                  // 默认用原来的主页；极简新主页先留着，用 --dart-define=NEW_HOME=true 打开
+                  : const bool.fromEnvironment('NEW_HOME')
+                  ? BiscuitHome(controller: controller)
+                  : HomeScreen(controller: controller),
             ),
           ),
         );

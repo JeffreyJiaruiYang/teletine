@@ -61,7 +61,7 @@ def models():
     import sherpa_onnx as so
     out = {"Whisper small（带唤醒词提示）": make_whisper("以下是普通话的句子。欧米欧米。"),
            "Whisper small（不带提示）": make_whisper("以下是普通话的句子。")}
-    d = M / "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2025-09-09"
+    d = M / "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17"
     if d.exists():
         out["SenseVoice"] = make_sherpa(so.OfflineRecognizer.from_sense_voice(
             model=find(d, "model.int8.onnx", "*.onnx"), tokens=find(d, "tokens.txt"),

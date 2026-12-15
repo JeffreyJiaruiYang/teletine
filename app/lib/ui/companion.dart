@@ -28,11 +28,12 @@ const companionPresets = [
 
 const _key = 'teletine.friend.v2';
 const _oldKey = 'teletine.friend.v1';
-final bingbingIndex = companionPresets.indexWhere((p) => p.id == 'bingbing');
+/// 饼饼是默认搭档（存档里记的是下标，所以列表顺序不能改）。
+const bingbingIndex = 4;
 final companion = ValueNotifier(const FriendStyle());
 
 class FriendStyle {
-  const FriendStyle({this.preset = 0, this.name = '小麦'});
+  const FriendStyle({this.preset = bingbingIndex, this.name = '饼饼'});
   final int preset;
   final String name;
 
@@ -43,8 +44,8 @@ class FriendStyle {
     final prefs = await SharedPreferences.getInstance();
     final v = prefs.getStringList(_key);
     if (v != null && v.length == 2) {
-      final index = int.tryParse(v[0]) ?? 0;
-      final valid = index >= 0 && index < companionPresets.length ? index : 0;
+      final index = int.tryParse(v[0]) ?? bingbingIndex;
+      final valid = index >= 0 && index < companionPresets.length ? index : bingbingIndex;
       // The earlier preview exposed the cat to everyone. Preserve active cats.
 
       companion.value = FriendStyle(
@@ -60,11 +61,7 @@ class FriendStyle {
         : const FriendStyle();
   }
 
-  Future<bool> save({bool publish = true}) async {
-    if (preset == bingbingIndex && companion.value.preset != bingbingIndex)
-      return false;
-    return _persist(publish: publish);
-  }
+  Future<bool> save({bool publish = true}) => _persist(publish: publish);
 
   Future<bool> _persist({bool publish = true}) async {
     final ok = await (await SharedPreferences.getInstance()).setStringList(
@@ -338,9 +335,11 @@ class _StudioState extends State<_Studio> {
 
   @override
   Widget build(BuildContext context) {
-    final choices = companionPresets.indexed
-        .where((entry) => entry.$1 != bingbingIndex)
-        .toList();
+    // 饼饼排第一个，其余搭档跟在后面
+    final choices = [
+      (bingbingIndex, companionPresets[bingbingIndex]),
+      ...companionPresets.indexed.where((e) => e.$1 != bingbingIndex),
+    ];
     final scheme = PaperPalette.scheme(
       Theme.of(context).brightness,
       draft.look.id,
@@ -375,11 +374,6 @@ class _StudioState extends State<_Studio> {
               '配色跟随搭档 · ${const ['青麦绿', '香芋紫', '雾霭蓝', '杏桃橙', '奶油黄'][preset]}',
               textAlign: TextAlign.center,
             ),
-            if (initial.preset == bingbingIndex)
-              const Padding(
-                padding: EdgeInsets.only(top: 6),
-                child: Text('换走饼饼后，要回到彩蛋里才能再遇见她。', textAlign: TextAlign.center),
-              ),
             const SizedBox(height: 14),
             Row(
               children: [
