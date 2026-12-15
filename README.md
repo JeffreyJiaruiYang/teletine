@@ -15,9 +15,9 @@
 
 | 路径 | 内容 | 状态 |
 |---|---|---|
-| [app/](app/) | **离线安卓 App（Flutter）**：100% 端侧语音识别（`sherpa_onnx` + SenseVoice-Small int8 + Silero VAD + CAM++ + GTCRN + CED-Tiny）+ AICore 总结 + 日历年轮 + 推牌交互 | 在用 |
-| [firmware/omi_devkit_softoff/](firmware/omi_devkit_softoff/) | **一代饼干固件（Zephyr / NCS）**：基于 Omi DevKit 固件，加入软件开关机（按 RST 开关）、100 Hz 6 轴 IMU 推牌检测、按住说话与单色低功耗呼吸灯（见 [docs/指示灯设计规范.md](docs/指示灯设计规范.md)）。`build.bat` 编译，`flash.ps1` 刷机 | 在用 |
-| [hardware/enclosure/magnetic_clip_v13/](hardware/enclosure/magnetic_clip_v13/) | **一代饼干 3D 打印外壳（v13）**：[对称夹心饼干预览](hardware/enclosure/magnetic_clip_v13/preview.png) · [CadQuery 构建脚本](hardware/enclosure/magnetic_clip_v13/build.py) · [装配说明](hardware/enclosure/magnetic_clip_v13/装配说明.md)（统一 `502025` 200 mAh、`9.0 mm` 超薄机身、`14.0 mm` 居中磁铁） | 在用 |
+| [app/](app/) | **离线安卓 App（Flutter）**：100% 端侧语音识别（`sherpa_onnx` + SenseVoice-Small int8 + Silero VAD + CAM++ + GTCRN + CED-Tiny）+ AICore 总结 + 日历年轮 + 推牌交互 + BLE 加密配对与一键解绑 | 在用 |
+| [firmware/omi_devkit_softoff/](firmware/omi_devkit_softoff/) | **一代饼干固件（Zephyr / NCS）**：基于 Omi DevKit 2，加入 **BLE LE Secure Connections 加密 + 单机主解绑（双向兼容余音 iOS App）**、软件开关机（`0xF3000` 独立闪存隔离）、TB1 自适应音频合包、100 Hz 六轴 IMU 推牌检测、PTT 按住说话与单色低功耗状态呼吸灯 | 在用 |
+| [hardware/enclosure/magnetic_clip_v13/](hardware/enclosure/magnetic_clip_v13/) | **一代饼干 3D 打印外壳（v13）**：[对称夹心饼干预览](hardware/enclosure/magnetic_clip_v13/preview.png) · [CadQuery 构建脚本](hardware/enclosure/magnetic_clip_v13/build.py) · [装配说明](hardware/enclosure/magnetic_clip_v13/装配说明.md)（统一 `502025` 200 mAh、`9.0 mm` 超薄对称夹心、`14.0 mm` 居中磁铁、一体打印齐平可换撞色 RST 按键、同心 `R1.45` 圆角 USB-C 跑道口） | 在用 |
 | [client/](client/) | **电脑端伴侣工具（Python，可选）**：蓝牙收音 + 本地网页 `http://localhost:8765`（支持 SenseVoice / Qwen3-ASR / Whisper + 本地 LLM） | 可选 |
 | [docs/](docs/) | 开发记录、指示灯设计规范、实机底噪与合包实验报告、产品笔记 | 持续更新 |
 
@@ -55,3 +55,4 @@
 
 > **贡献代码（PR）**：提交 PR 须同意 **[CLA.md](CLA.md)** —— 贡献者**完整保留自己代码的版权与商业化权利**，同时授予 Teletine 官方非独占的使用与商业化许可（且仅限于实际提交的内容，不波及贡献者其他独立作品）。
 > **商标说明**：`Teletine / Coilfish / Teletoast / 麦克脆片` 品牌名与官方标识不得用于冒充官方或暗示官方背书。
+> **作者与商业授权联系**：Jeffrey Yang — <jeffreyjr@vt.edu>

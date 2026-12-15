@@ -1,4 +1,4 @@
-Copyright (c) 2026 Coilfish / Teletine Author.
+Copyright (c) 2026 Jeffrey Yang (Coilfish / Teletine) <jeffreyjr@vt.edu>.
 
 Teletine Gen-1 ("Biscuit / 饼干") uses a **Three-Tier Source-Available License**
 plus explicit **Creator & Community Additional Permissions**, so everyone can
@@ -91,9 +91,10 @@ or imply official endorsement without written permission.
 4. COMMERCIAL LICENSING & CONTRIBUTOR LICENSE AGREEMENT (CLA)
 ================================================================================
 
-- The copyright holder retains exclusive commercial rights to the Teletine
-  project, including manufacturing and selling official pre-assembled Teletine
-  "Biscuit" developer kits.
+- The copyright holder (Jeffrey Yang, <jeffreyjr@vt.edu>) retains exclusive
+  commercial rights to the Teletine project, including manufacturing and selling
+  official pre-assembled Teletine "Biscuit" developer kits. For commercial
+  licensing inquiries, contact: jeffreyjr@vt.edu.
 - Contributions (Pull Requests) to this repository are governed by the
   non-exclusive Teletine Contributor License Agreement (`CLA.md`), under which
   contributors retain full copyright to their own contributions while granting

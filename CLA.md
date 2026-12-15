@@ -1,5 +1,6 @@
 # Teletine 贡献者许可协议（CLA / Contributor License Agreement）
 
+> 版权人与维护者：**Jeffrey Yang** (`jeffreyjr@vt.edu`)
 > 参考 [Apache Contributor License Agreement](https://www.apache.org/licenses/contributor-agreements.html) 的**非独占授权**机制并针对 Teletine 调整：旨在保护社区贡献者的版权归属，同时确保 Teletine 官方在商业化官方开发者套件与后续版本时权利清晰完整。
 
 ---
