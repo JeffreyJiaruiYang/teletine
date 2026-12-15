@@ -38,6 +38,7 @@ from bleak import BleakClient, BleakScanner
 AUDIO_SVC = "19b10000-e8f2-537e-4f6c-d104768a1214"
 AUDIO_DATA = "19b10001-e8f2-537e-4f6c-d104768a1214"
 AUDIO_CODEC = "19b10002-e8f2-537e-4f6c-d104768a1214"
+CTRL_CHAR = "5975796e-0001-4000-8000-000000000000"
 BATTERY = "00002a19-0000-1000-8000-00805f9b34fb"
 BUTTON = "23ba7925-0000-1000-7450-346eac492e92"     # 固件按键特征值：4 = 按下，5 = 松开
 IMU_DATA = "32403791-0000-1000-7450-bf445e5829a2"   # 板载六轴 LSM6DS3TR-C 100 Hz 打包数据特征值
@@ -257,7 +258,7 @@ async def find_device(name_hint):
         name = d.name or adv.local_name or ""
         if (name_hint and name_hint.lower() in name.lower()) or \
            (not name_hint and (AUDIO_SVC in [u.lower() for u in adv.service_uuids] or
-                               name.lower().startswith(("friend", "omi")))):
+                               name.lower().startswith(("friend", "omi", "teletine", "yuyin")))):
             print(f"[蓝牙] 找到 {name}  {d.address}  信号 {adv.rssi} dBm")
             return d
     return None
@@ -405,6 +406,15 @@ async def stream_once(dev, asr, push, keep_audio):
 
 
 async def main(args):
+    if args.unbind:
+        dev = await find_device(args.name)
+        if not dev:
+            print("[蓝牙] 未找到吊坠，请确认已开机")
+            return
+        async with BleakClient(dev, timeout=20.0) as c:
+            await c.write_gatt_char(CTRL_CHAR, bytes([0x01]), response=True)
+            print("[蓝牙] 已发送解除绑定指令（0x01），吊坠现在可被其他手机/App 配对连接")
+        return
     import web
     import days
     web.llm.update(url=args.llm_url, model=args.llm_model)
@@ -560,7 +570,8 @@ async def main(args):
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
-    ap.add_argument("--name", help="设备名的一部分，默认找 Friend / Omi")
+    ap.add_argument("--name", help="设备名的一部分，默认找 Teletine / Yuyin / Friend / Omi")
+    ap.add_argument("--unbind", action="store_true", help="连上已配对的加密吊坠后发送解除绑定指令（0x01）并退出")
     ap.add_argument("--asr", default="auto", choices=["auto", "qwen3", "sensevoice", "whisper"],
                     help="转写引擎：auto 默认（SenseVoice 把关 + Qwen3）/ qwen3 / sensevoice 最快最小 / whisper 原来的")
     ap.add_argument("--model", default="small", help="--asr whisper 时用的 Whisper 模型：tiny/base/small/medium")

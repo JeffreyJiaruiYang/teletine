@@ -98,7 +98,9 @@ class _DevicePageState extends State<DevicePage> {
                     children: [
                       Expanded(child: Text(c.deviceName ?? 'Teletine 吊坠', style: pal.serifStyle(size: 16, weight: FontWeight.w600))),
                       Text(
-                        connected ? '已连接 ${_dur(c.sessionSecs)}' : (c.linkState == 'disconnected' ? '重连中…' : '扫描中…'),
+                        connected
+                            ? '${c.bleEncrypted ? '🔒 加密 · ' : ''}已连接 ${_dur(c.sessionSecs)}'
+                            : (c.linkState == 'disconnected' ? '重连中…' : '扫描中…'),
                         style: pal.typeStyle(size: 12, color: connected ? pal.ink : pal.accent),
                       ),
                     ],
@@ -144,6 +146,35 @@ class _DevicePageState extends State<DevicePage> {
                   if (!connected) ...[
                     const SizedBox(height: 12),
                     HairlineButton(label: '立即重连', palette: pal, onPressed: c.manualReconnect),
+                  ] else if (c.bleEncrypted) ...[
+                    const SizedBox(height: 12),
+                    HairlineButton(
+                      label: '解除绑定（换手机 / 切其他 App）',
+                      palette: pal,
+                      onPressed: () async {
+                        final ok = await showDialog<bool>(
+                          context: context,
+                          builder: (ctx) => AlertDialog(
+                            title: const Text('解除蓝牙加密绑定？'),
+                            content: const Text(
+                              '解绑后吊坠会清除当前机主配对，可立即给其他手机或余音 App 配对连接。\n\n若后续还要连回本机，请在系统「设置 → 蓝牙」中先忽略该设备。',
+                            ),
+                            actions: [
+                              TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
+                              TextButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('解绑')),
+                            ],
+                          ),
+                        );
+                        if (ok == true) {
+                          final done = await c.unbindPendant();
+                          if (context.mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(content: Text(done ? '已解除绑定，现在可由其他设备配对连接' : '解绑指令发送失败，请重试')),
+                            );
+                          }
+                        }
+                      },
+                    ),
                   ],
                 ],
               ),

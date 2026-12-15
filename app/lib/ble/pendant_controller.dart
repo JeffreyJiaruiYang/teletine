@@ -30,6 +30,9 @@ final _imuService = Uuid.parse('32403790-0000-1000-7450-BF445E5829A2');
 final _imuData = Uuid.parse('32403791-0000-1000-7450-BF445E5829A2');
 final _batteryService = Uuid.parse('180F');
 final _batteryLevel = Uuid.parse('2A19');
+// Yuyin / Teletine encrypted control service (write 0x01 = unbind owner)
+final _ctrlService = Uuid.parse('5975796E-0000-4000-8000-000000000000');
+final _ctrlChar = Uuid.parse('5975796E-0001-4000-8000-000000000000');
 
 class HeardBanner {
   const HeardBanner({
@@ -85,6 +88,8 @@ class PendantController extends ChangeNotifier {
   String? _connectedId;
   int? battery;
   bool batteryCharging = false;
+  bool bleEncrypted = false;
+  bool _unbindPaused = false;
   bool imuActive = false;
   int lostPackets = 0;
   int audioPackets = 0;
@@ -310,7 +315,8 @@ class PendantController extends ChangeNotifier {
         final match = d.serviceUuids.contains(_audioService) ||
             name.startsWith('omi') ||
             name.startsWith('friend') ||
-            name.startsWith('teletine');
+            name.startsWith('teletine') ||
+            name.startsWith('yuyin');
         if (!match) return;
         _scanSub?.cancel();
         deviceName = d.name.isEmpty ? 'Omi' : d.name;
@@ -364,10 +370,64 @@ class PendantController extends ChangeNotifier {
           deviceId: id,
         ),
         value: [0x54, 0x42, enabled ? 1 : 0],
-      ).timeout(const Duration(seconds: 2));
+      ).timeout(const Duration(seconds: 25));
+  }
+
+  /// Software unbind for encrypted Teletine / Yuyin firmware so another phone/App can pair.
+  Future<bool> unbindPendant() async {
+    final id = _connectedId;
+    if (id == null) return false;
+    try {
+      await _ble
+          .writeCharacteristicWithResponse(
+            QualifiedCharacteristic(
+              serviceId: _ctrlService,
+              characteristicId: _ctrlChar,
+              deviceId: id,
+            ),
+            value: const [0x01],
+          )
+          .timeout(const Duration(seconds: 5));
+    } catch (_) {
+      return false;
+    }
+    _unbindPaused = true;
+    _scanSub?.cancel();
+    _connSub?.cancel();
+    _audioSub?.cancel();
+    _buttonSub?.cancel();
+    _imuSub?.cancel();
+    _batteryTimer?.cancel();
+    _connectedId = null;
+    _connectedAt = null;
+    bleEncrypted = false;
+    imuActive = false;
+    linkState = 'disconnected';
+    notifyListeners();
+    return true;
   }
 
   Future<void> _subscribeAll(String id) async {
+    // Probe encrypted control characteristic first: on encrypted firmware this cleanly
+    // triggers the OS system "Pair" dialog with a generous timeout before subscribing.
+    bleEncrypted = false;
+    try {
+      final ctrl = await _ble
+          .readCharacteristic(QualifiedCharacteristic(
+            serviceId: _ctrlService,
+            characteristicId: _ctrlChar,
+            deviceId: id,
+          ))
+          .timeout(const Duration(seconds: 25));
+      if (ctrl.isNotEmpty) {
+        bleEncrypted = true;
+        notifyListeners();
+      }
+    } catch (_) {
+      // Legacy unencrypted firmware without 5975796E control service — continue normally.
+    }
+    if (_connectedId != id) return;
+
     // TB v1 is opt-in. Older firmware exposes a read-only codec characteristic.
     try {
       await setAudioBatch(true);
@@ -456,15 +516,18 @@ class PendantController extends ChangeNotifier {
     _batteryTimer?.cancel();
     _connectedId = null;
     _connectedAt = null;
+    bleEncrypted = false;
     imuActive = false;
     linkState = 'disconnected';
     notifyListeners();
+    if (_unbindPaused) return;
     Future.delayed(const Duration(seconds: 3), () {
-      if (_connectedId == null) _scanAndConnect();
+      if (_connectedId == null && !_unbindPaused) _scanAndConnect();
     });
   }
 
   void manualReconnect() {
+    _unbindPaused = false;
     _scanSub?.cancel();
     _connSub?.cancel();
     _scheduleReconnect();

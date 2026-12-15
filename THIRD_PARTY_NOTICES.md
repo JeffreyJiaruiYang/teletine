@@ -9,6 +9,7 @@ This repository (Teletine Gen-1 **Biscuit / 饼干**) builds upon and depends on
 | Component | Source / Author | License | Notes |
 |---|---|---|---|
 | **Omi DevKit Firmware** | Based Hardware Contributors (`BasedHardware/omi`) | **MIT** | Base firmware architecture; see `firmware/omi_devkit_softoff/LICENSE` |
+| **Yuyin BLE Security & Owner-Binding (`teletine_sec.c/h`)** | Mingyang (`leemingynng-create/yuyin`, © 2026) | **MIT** | BLE LE Secure Connections encryption, single-owner binding, and software unbind protocol (`5975796E`) adapted for Teletine |
 | **Battery Driver (`battery.c/h`)** | Marcus Alexander Tjomsaas (2024) | **Apache-2.0** | Retains original Apache-2.0 header in `src/lib/battery/` |
 | **Opus Audio Codec 1.2.1** | Xiph.Org Foundation, Skype Limited, Google Inc., CSIRO, Parrot, Mark Borgerding | **BSD-3-Clause** | Vendored in `src/lib/opus-1.2.1/` with original headers intact |
 | **Zephyr RTOS** | Linux Foundation / Zephyr Project | **Apache-2.0** | Build-time SDK dependency (not vendored in repo) |
