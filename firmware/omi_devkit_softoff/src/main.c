@@ -206,6 +206,9 @@ static void led_fatal_error_loop(void)
  *   4. 纯电池 · 电量 <=15% : 红色呼吸，稍亮（每 3 s）
  *   5/6. 纯电池 · 没连手机 : 绿色暗暗慢呼吸（每 5 s）——正常状态，不烦人
  *   7. 纯电池 · 已连手机   : 蓝色暗暗慢呼吸（0.9 s 亮 + 1.4 s 暗，每 6 s） */
+/* 灯状态机每秒读一次 BQ25101 /CHG；蓝牙电量服务直接用这个结果，不再自己去碰 P0.17 */
+volatile bool teletine_charging = false;
+
 static int led_step(void)
 {
     static int64_t next_beat_ms = 0;
@@ -220,6 +223,7 @@ static int led_step(void)
     if (battery_vbus_present()) {
         if (!was_vbus || now >= next_chg_poll_ms) {
             cached_chg = battery_is_charging();
+            teletine_charging = cached_chg;
             next_chg_poll_ms = now + 1000;
             if (!was_vbus) {
                 breath_phase = 0;
@@ -245,6 +249,7 @@ static int led_step(void)
     if (was_vbus) {
         led_pwm_stop();
         was_vbus = false;
+        teletine_charging = false;
         next_beat_ms = now;
         next_batt_ms = now;
     }

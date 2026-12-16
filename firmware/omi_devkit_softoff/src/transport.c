@@ -29,6 +29,7 @@ LOG_MODULE_REGISTER(transport, CONFIG_LOG_DEFAULT_LEVEL);
 
 #define MAX_STORAGE_BYTES 0xFFFF0000
 extern bool is_connected;
+extern volatile bool teletine_charging;
 extern bool storage_is_on;
 extern uint8_t file_count;
 extern uint32_t file_num_array[2];
@@ -201,6 +202,7 @@ struct __packed imu_batch_pkt {
 static const struct device *lsm6dsl_dev;
 static volatile bool accel_ready = false;
 static volatile bool accel_subscribed = false;
+static bool imu_powered = false; // sampler thread only (and accel_start before it runs)
 static K_SEM_DEFINE(imu_wake_sem, 0, 1);
 static K_THREAD_STACK_DEFINE(imu_stack, 1536);
 static struct k_thread imu_thread_data;
@@ -258,6 +260,19 @@ static inline int16_t rads_to_ddeg(const struct sensor_value *v)
     return clamp_i16((int32_t)(val * (1800.0 / 3.141592653589793) + (val >= 0 ? 0.5 : -0.5)));
 }
 
+static void imu_set_power(bool on)
+{
+    struct sensor_value odr = {.val1 = on ? 104 : 0, .val2 = 0};
+    int a = sensor_attr_set(lsm6dsl_dev, SENSOR_CHAN_ACCEL_XYZ, SENSOR_ATTR_SAMPLING_FREQUENCY, &odr);
+    int g = sensor_attr_set(lsm6dsl_dev, SENSOR_CHAN_GYRO_XYZ, SENSOR_ATTR_SAMPLING_FREQUENCY, &odr);
+    if (a == 0 && g == 0) {
+        imu_powered = on;
+        LOG_INF("IMU %s", on ? "on (104 Hz)" : "power-down");
+    } else {
+        LOG_WRN("IMU power %d failed: %d %d", on, a, g);
+    }
+}
+
 static void imu_sampler_thread(void *p1, void *p2, void *p3)
 {
     ARG_UNUSED(p1);
@@ -270,8 +285,17 @@ static void imu_sampler_thread(void *p1, void *p2, void *p3)
 
     while (1) {
         if (!accel_ready || !accel_subscribed || !is_connected) {
+            // Nobody listening: put accel + gyro into power-down (ODR 0) instead
+            // of letting them sample at 104 Hz all day.
+            if (imu_powered && accel_ready) {
+                imu_set_power(false);
+            }
             k_sem_take(&imu_wake_sem, K_MSEC(200));
             continue;
+        }
+        if (!imu_powered) {
+            imu_set_power(true);
+            k_msleep(30); // gyro needs a moment before the first valid sample
         }
         pkt.seq = seq++;
         pkt.rate_hz = IMU_RATE_HZ;
@@ -362,6 +386,9 @@ int accel_start(void)
         LOG_ERR("Initial IMU fetch failed");
         return -EIO;
     }
+    // Sensor verified; stay powered down until the phone subscribes.
+    imu_powered = true;
+    imu_set_power(false);
 
     accel_ready = true;
     k_thread_create(&imu_thread_data,
@@ -372,7 +399,7 @@ int accel_start(void)
                     K_PRIO_PREEMPT(8),
                     0,
                     K_NO_WAIT);
-    LOG_INF("LSM6DSL 6-axis IMU ready (104 Hz ODR, +/-8g, +/-1000dps)");
+    LOG_INF("LSM6DSL 6-axis IMU ready (power-down until subscribed; 104 Hz, +/-8g, +/-1000dps)");
     return 0;
 }
 // Advertisement data
@@ -480,7 +507,47 @@ static ssize_t dfu_control_point_write_handler(struct bt_conn *conn,
 // Battery Service Handlers
 //
 
-#define BATTERY_REFRESH_INTERVAL 15000 // 15 seconds
+#define BATTERY_REFRESH_INTERVAL 10000 // 10 seconds
+
+// Teletine power state: what the charger chip really says, so the phone no
+// longer guesses "charging" from a rising percentage.
+// Value: flags (bit0 USB power present, bit1 charging), millivolts (LE16).
+static struct bt_uuid_128 power_service_uuid =
+    BT_UUID_INIT_128(BT_UUID_128_ENCODE(0x54540000, 0x7454, 0x4000, 0x8000, 0x000000000001));
+static struct bt_uuid_128 power_state_uuid =
+    BT_UUID_INIT_128(BT_UUID_128_ENCODE(0x54540001, 0x7454, 0x4000, 0x8000, 0x000000000001));
+static uint8_t power_state[3];
+
+static ssize_t power_state_read(struct bt_conn *conn, const struct bt_gatt_attr *attr,
+                                void *buf, uint16_t len, uint16_t offset)
+{
+    return bt_gatt_attr_read(conn, attr, buf, len, offset, power_state, sizeof(power_state));
+}
+
+static void power_ccc_changed(const struct bt_gatt_attr *attr, uint16_t value)
+{
+    ARG_UNUSED(attr);
+    ARG_UNUSED(value);
+}
+
+BT_GATT_SERVICE_DEFINE(teletine_power_svc,
+                       BT_GATT_PRIMARY_SERVICE(&power_service_uuid),
+                       BT_GATT_CHARACTERISTIC(&power_state_uuid.uuid,
+                                              BT_GATT_CHRC_READ | BT_GATT_CHRC_NOTIFY,
+                                              TELETINE_PERM_READ,
+                                              power_state_read, NULL, NULL),
+                       BT_GATT_CCC(power_ccc_changed, TELETINE_PERM_READ | TELETINE_PERM_WRITE), );
+
+static void update_power_state(uint16_t millivolt)
+{
+    const bool vbus = battery_vbus_present();
+    const uint8_t flags = (vbus ? 0x01 : 0) | (vbus && teletine_charging ? 0x02 : 0);
+    power_state[0] = flags;
+    sys_put_le16(millivolt, &power_state[1]);
+    if (is_connected && current_connection != NULL) {
+        (void)bt_gatt_notify(current_connection, &teletine_power_svc.attrs[1], power_state, sizeof(power_state));
+    }
+}
 
 void broadcast_battery_level(struct k_work *work_item);
 
@@ -496,6 +563,7 @@ void broadcast_battery_level(struct k_work *work_item)
         LOG_PRINTK("Battery at %d mV (capacity %d%%)\n", battery_millivolt, battery_percentage);
 
         // Use the Zephyr BAS function to set (and notify) the battery level
+        update_power_state(battery_millivolt);
         int err = bt_bas_set_battery_level(battery_percentage);
         if (err) {
             LOG_ERR("Error updating battery level: %d", err);
@@ -638,19 +706,21 @@ uint8_t audio_target_kbps(void)
     }
     if (session != audio_session() || !rate) {
         session = audio_session();
-        rate = 32;
+        rate = AUDIO_TOP_KBPS;
         quiet_since = now;
     }
+    // Offline SenseVoice test: 20 kbps transcribes as well as 32 kbps with
+    // ~37% fewer bytes on air; 16 kbps costs a little accuracy, 12 more.
     const uint32_t queued = ring_buf_size_get(&ring_buf);
     if (queued >= 4800) {
-        rate = 16;
-    } else if (queued >= 2400 && rate == 32) {
-        rate = 20;
+        rate = AUDIO_MIN_KBPS;
+    } else if (queued >= 2400 && rate == AUDIO_TOP_KBPS) {
+        rate = AUDIO_MID_KBPS;
     }
     if (queued > 500) {
         quiet_since = now;
     } else if (now - quiet_since >= 10000) {
-        rate = rate == 16 ? 20 : 32;
+        rate = rate == AUDIO_MIN_KBPS ? AUDIO_MID_KBPS : AUDIO_TOP_KBPS;
         quiet_since = now;
     }
     return rate;
@@ -1144,6 +1214,7 @@ void accel_off(void)
 {
     accel_ready = false;
     accel_subscribed = false;
+    imu_powered = false;
     if (gpio_is_ready_dt(&accel_gpio_pin)) {
         gpio_pin_configure_dt(&accel_gpio_pin, GPIO_OUTPUT_INACTIVE);
         gpio_pin_set_dt(&accel_gpio_pin, 0);

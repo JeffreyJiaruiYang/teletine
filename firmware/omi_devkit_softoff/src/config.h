@@ -33,6 +33,10 @@
 #define CODEC_OPUS_BITRATE 32000
 #define CODEC_OPUS_VBR 1 // Or 1
 #define CODEC_OPUS_COMPLEXITY 3
+// TB2 adaptive bitrate steps (kbps). Legacy/TB1 keep CODEC_OPUS_BITRATE.
+#define AUDIO_TOP_KBPS 20
+#define AUDIO_MID_KBPS 16
+#define AUDIO_MIN_KBPS 12
 #endif
 #define CONFIG_OPUS_MODE CONFIG_OPUS_MODE_CELT
 
