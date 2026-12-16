@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'companion.dart';
 import 'search_page.dart';
 import 'journal.dart';
@@ -32,9 +33,11 @@ class HomeScreen extends StatefulWidget {
 }
 
 class _HomeScreenState extends State<HomeScreen> {
+  final _openMusic = <Object>{};
   bool _slideDrawerOpen = false;
   int _completions = 0;
   int? _expandedItem;
+  bool _showArchived = false;
   final _actionsKey = GlobalKey();
 
   void _closeActions() {
@@ -49,7 +52,7 @@ class _HomeScreenState extends State<HomeScreen> {
       ..removeCurrentSnackBar()
       ..showSnackBar(
         SnackBar(
-          content: const Text('已删除'),
+          content: const Text('已删除，30 天内可在回收站找回'),
           action: SnackBarAction(
             label: '撤销',
             onPressed: () => controller.restoreItem(item),
@@ -306,7 +309,7 @@ class _HomeScreenState extends State<HomeScreen> {
                                 builder: (shown) => Padding(
                                   padding: const EdgeInsets.only(bottom: 19),
                                   child: MascotFriend(
-                                    tabHints: true,
+
                                     style: shown,
                                     completions: _completions,
                                     controller: c,
@@ -731,7 +734,7 @@ class _HomeScreenState extends State<HomeScreen> {
         .where((i) => i.kind == 'log' && i.time.startsWith(today))
         .length;
     final memos = c.items
-        .where((i) => i.kind == 'memo' || i.kind == 'pending')
+        .where((i) => (i.kind == 'memo' && !i.done) || i.kind == 'pending')
         .length;
 
     final tabs = [
@@ -1150,11 +1153,18 @@ class _HomeScreenState extends State<HomeScreen> {
   Widget _buildMemoList(PendantController c, PaperPalette pal) {
     final pending = c.items.where((i) => i.kind == 'pending').toList();
     final memos = c.items
-        .where((i) => i.kind == 'memo')
+        .where((i) => i.kind == 'memo' && !i.done)
         .toList()
         .reversed
         .toList();
-    if (pending.isEmpty && memos.isEmpty) return _emptyState('还没有备忘', pal);
+    final archived = c.items
+        .where((i) => i.kind == 'memo' && i.done)
+        .toList()
+        .reversed
+        .toList();
+    if (pending.isEmpty && memos.isEmpty && archived.isEmpty) {
+      return _emptyState('还没有备忘', pal);
+    }
 
     return ListView(
       padding: const EdgeInsets.symmetric(vertical: 6),
@@ -1211,34 +1221,79 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
             onEdit: () => _openEditor(i, pal),
             onDelete: () => _deleteWithUndo(i),
+            onArchive: () => _archiveWithUndo(i),
           ),
+        if (archived.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(6, 8, 6, 0),
+            child: TextButton.icon(
+              style: TextButton.styleFrom(foregroundColor: pal.muted),
+              onPressed: () => setState(() => _showArchived = !_showArchived),
+              icon: Icon(
+                _showArchived ? Icons.expand_less_rounded : Icons.inventory_2_outlined,
+                size: 18,
+              ),
+              label: Text('已归档 ${archived.length} 条'),
+            ),
+          ),
+        if (_showArchived)
+          for (final i in archived)
+            _editorialRow(
+              item: i,
+              fresh: false,
+              pal: pal,
+              lead: const SizedBox(),
+              body: Text(
+                i.text,
+                style: pal.serifStyle(size: 14, color: pal.muted),
+              ),
+              onEdit: () => _openEditor(i, pal),
+              onDelete: () => _deleteWithUndo(i),
+              onArchive: () => widget.controller.setMemoArchived(i, false),
+              archiveLabel: '取消归档',
+            ),
       ],
     );
   }
 
+  Future<void> _archiveWithUndo(RingItem item) async {
+    final controller = widget.controller;
+    await controller.setMemoArchived(item, true);
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..removeCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: const Text('已归档，在备忘最下面能找到'),
+          action: SnackBarAction(
+            label: '撤销',
+            onPressed: () => controller.setMemoArchived(item, false),
+          ),
+        ),
+      );
+  }
+
   Widget _buildTranscriptList(PendantController c, PaperPalette pal) {
+    c.ensureTranscriptView();
     final lite = c.settings.trLite;
     final spk = c.settings.trSpeaker;
-
-    bool meaningful(TranscriptLine t) {
-      if (t.dropReason != null && t.dropReason!.isNotEmpty) return false;
-      final stripped = t.text.replaceAll(
-        RegExp(r'[\s，。！？、,.!?…~嗯啊哦呃额哈呀吧呢嘛唉诶欸]'),
-        '',
-      );
-      return stripped.length >= 3;
-    }
-
-    final shown = c.transcripts
-        .where((t) {
-          if (lite && !meaningful(t)) return false;
-          if (spk == 'me') return t.me && t.dropReason == null;
-          if (spk == 'others') return !t.me && t.dropReason == null;
-          return true;
-        })
+    // 按过滤条件从库里分页取来的（音乐、背景声不占「自己」的额度），新的在上
+    final shown = c.trView
+        .where((t) => transcriptVisible(t, speaker: spk, lite: lite))
         .toList()
         .reversed
         .toList();
+    // 连着的音乐 / 唱歌句子并成一行，点开再看每一句
+    bool isMusic(TranscriptLine t) => t.event == 'BGM' || t.event == 'Singing';
+    final entries = <List<TranscriptLine>>[];
+    for (final t in shown) {
+      final last = entries.isEmpty ? null : entries.last;
+      if (last != null && isMusic(t) && isMusic(last.first) && last.first.day == t.day) {
+        last.add(t);
+      } else {
+        entries.add([t]);
+      }
+    }
 
     return Column(
       children: [
@@ -1402,20 +1457,25 @@ class _HomeScreenState extends State<HomeScreen> {
               ),
               const SizedBox(width: 8),
               Text(
-                '${shown.length} / ${c.transcripts.length} 句',
+                '${shown.length}${c.trViewEnd ? '' : '+'} 句',
                 style: pal.typeStyle(size: 11),
               ),
             ],
           ),
         ),
         Expanded(
-          child: shown.isEmpty
+          child: shown.isEmpty && !c.trViewLoading && c.trViewEnd
               ? _emptyState('还没有转写', pal)
               : ListView.builder(
                   padding: const EdgeInsets.only(bottom: 10),
-                  itemCount: shown.length,
+                  itemCount: entries.length + 1,
                   itemBuilder: (context, idx) {
-                    final t = shown[idx];
+                    if (idx == entries.length) return _transcriptFooter(c, pal);
+                    final group = entries[idx];
+                    final t = group.first;
+                    final prevDay = idx == 0 ? todayYmd() : entries[idx - 1].first.day;
+                    final dayHeader = t.day == prevDay ? null : _transcriptDayHeader(t.day, pal);
+                    Widget lineRow(TranscriptLine t) {
                     final isOther = !t.me || t.dropReason != null;
                     final why = t.dropReason != null
                         ? '⊘ ${t.dropReason}，已丢弃'
@@ -1432,7 +1492,7 @@ class _HomeScreenState extends State<HomeScreen> {
                         ? ''
                         : ' ${t.score!.toStringAsFixed(2)}';
 
-                    return Padding(
+                    final row = Padding(
                       padding: const EdgeInsets.symmetric(
                         horizontal: 16,
                         vertical: 5,
@@ -1518,10 +1578,104 @@ class _HomeScreenState extends State<HomeScreen> {
                         ],
                       ),
                     );
+                    return row;
+                    }
+
+                    final Widget content;
+                    if (group.length == 1) {
+                      content = lineRow(t);
+                    } else {
+                      final key = t.id ?? t.hashCode;
+                      final open = _openMusic.contains(key);
+                      // shown 是新→旧，所以组里最后一句最早
+                      final from = group.last.time.substring(0, 5);
+                      final to = group.first.time.substring(0, 5);
+                      content = Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          InkWell(
+                            onTap: () => setState(() {
+                              if (!_openMusic.remove(key)) _openMusic.add(key);
+                            }),
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                              child: Row(
+                                children: [
+                                  SizedBox(
+                                    width: 60,
+                                    child: Text(to, style: pal.typeStyle(size: 11)),
+                                  ),
+                                  if (primaryBlobForLine(t) case final blob?)
+                                    Padding(
+                                      padding: const EdgeInsets.only(right: 6),
+                                      child: BlobmojiIcon(blob, size: 17),
+                                    ),
+                                  Expanded(
+                                    child: Text(
+                                      '音乐 $from–$to · ${group.length} 句',
+                                      style: pal.serifStyle(size: 14, color: pal.muted),
+                                    ),
+                                  ),
+                                  Icon(
+                                    open ? Icons.expand_less : Icons.expand_more,
+                                    size: 20,
+                                    color: pal.muted,
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                          if (open) ...group.map(lineRow),
+                        ],
+                      );
+                    }
+                    if (dayHeader == null) return content;
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [dayHeader, content],
+                    );
                   },
                 ),
         ),
       ],
+    );
+  }
+
+  Widget _transcriptDayHeader(String day, PaperPalette pal) {
+    final now = DateTime.now();
+    final label = day == todayYmd(now)
+        ? '今天'
+        : day == todayYmd(now.subtract(const Duration(days: 1)))
+        ? '昨天'
+        : '${int.parse(day.substring(5, 7))}月${int.parse(day.substring(8, 10))}日';
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, 4),
+      child: Row(
+        children: [
+          Text(label, style: pal.typeStyle(size: 12, color: pal.accent)),
+          const SizedBox(width: 8),
+          Expanded(child: Divider(color: pal.line, height: 1)),
+        ],
+      ),
+    );
+  }
+
+  /// 列表最底下：滑到这里就自动往前再取一页；到头了就说一声。
+  Widget _transcriptFooter(PendantController c, PaperPalette pal) {
+    if (!c.trViewEnd && !c.trViewLoading) {
+      scheduleMicrotask(c.loadOlderTranscripts);
+    }
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 16),
+      child: Center(
+        child: c.trViewEnd
+            ? Text('再往前就没有了', style: pal.typeStyle(size: 11))
+            : SizedBox(
+                width: 18,
+                height: 18,
+                child: CircularProgressIndicator(strokeWidth: 2, color: pal.accent),
+              ),
+      ),
     );
   }
 
@@ -1550,6 +1704,8 @@ class _HomeScreenState extends State<HomeScreen> {
     required Widget body,
     required VoidCallback onEdit,
     required VoidCallback onDelete,
+    VoidCallback? onArchive,
+    String archiveLabel = '归档',
     double leadWidth = 22,
   }) {
     final expanded = _expandedItem == item.id;
@@ -1636,6 +1792,19 @@ class _HomeScreenState extends State<HomeScreen> {
                             children: [
                               _actionButton(delete: false, onPressed: edit),
                               const SizedBox(width: 4),
+                              if (onArchive != null) ...[
+                                _actionButton(
+                                  delete: false,
+                                  label: archiveLabel,
+                                  icon: Icons.inventory_2_outlined,
+                                  middle: true,
+                                  onPressed: () {
+                                    _closeActions();
+                                    onArchive();
+                                  },
+                                ),
+                                const SizedBox(width: 4),
+                              ],
                               _actionButton(
                                 delete: true,
                                 onPressed: () {
@@ -1659,6 +1828,9 @@ class _HomeScreenState extends State<HomeScreen> {
   Widget _actionButton({
     required bool delete,
     required VoidCallback onPressed,
+    String? label,
+    IconData? icon,
+    bool middle = false,
   }) {
     final colors = Theme.of(context).colorScheme;
     const outer = Radius.circular(24);
@@ -1676,18 +1848,18 @@ class _HomeScreenState extends State<HomeScreen> {
               : colors.onSecondaryContainer,
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.horizontal(
-              left: delete ? inner : outer,
+              left: delete || middle ? inner : outer,
               right: delete ? outer : inner,
             ),
           ),
         ),
         onPressed: onPressed,
         icon: Icon(
-          delete ? Icons.delete_rounded : Icons.edit_rounded,
+          icon ?? (delete ? Icons.delete_rounded : Icons.edit_rounded),
           size: 20,
         ),
         label: Text(
-          delete ? '删除' : '编辑',
+          label ?? (delete ? '删除' : '编辑'),
           style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 15),
         ),
       ),
@@ -1758,8 +1930,10 @@ class _HomeScreenState extends State<HomeScreen> {
       context: context,
       backgroundColor: pal.paper,
       showDragHandle: true,
+      // 超长段落也要能看到下面的按钮：面板可以变高、整体可滚动，原文框限高
+      isScrollControlled: true,
       builder: (ctx) => SafeArea(
-        child: Padding(
+        child: SingleChildScrollView(
           padding: const EdgeInsets.fromLTRB(18, 4, 18, 20),
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -1780,9 +1954,37 @@ class _HomeScreenState extends State<HomeScreen> {
                   borderRadius: BorderRadius.circular(12),
                   border: Border.all(color: pal.line),
                 ),
-                child: Text(t.text, style: pal.serifStyle(size: 14)),
+                constraints: const BoxConstraints(maxHeight: 150),
+                child: SingleChildScrollView(
+                  child: Text(t.text, style: pal.serifStyle(size: 14)),
+                ),
               ),
               const SizedBox(height: 14),
+              Text('语气（自动识别，认错了可以改）', style: pal.typeStyle(size: 11.5, color: pal.muted)),
+              const SizedBox(height: 6),
+              ToneChoices(
+                current: t.emotion,
+                singing: t.event == 'Singing' || t.event == 'BGM',
+                onPick: (emo) async {
+                  Navigator.pop(ctx);
+                  await c.correctTranscriptEmotion(t, emo);
+                  if (mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(
+                        content: Text(emo == kSingingChoice
+                            ? '已标成在唱歌，不再算语气'
+                            : emo == 'NEUTRAL'
+                            ? '已去掉语气标记'
+                            : '语气已改为「${kEmotionBlobs[emo]!.label}」'),
+                        duration: const Duration(seconds: 2),
+                      ),
+                    );
+                  }
+                },
+              ),
+              const SizedBox(height: 14),
+              Text('说话人', style: pal.typeStyle(size: 11.5, color: pal.muted)),
+              const SizedBox(height: 6),
               Wrap(
                 spacing: 8,
                 runSpacing: 8,
@@ -1836,9 +2038,9 @@ class _HomeScreenState extends State<HomeScreen> {
                         await c.correctTranscriptSpeaker(t, isMe: false);
                         if (mounted) {
                           ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(
-                              content: Text('已改标为「别人」'),
-                              duration: Duration(seconds: 1),
+                            SnackBar(
+                              content: Text(hasWav ? '已改标为「别人」，这句的原声已删除' : '已改标为「别人」'),
+                              duration: const Duration(seconds: 2),
                             ),
                           );
                         }

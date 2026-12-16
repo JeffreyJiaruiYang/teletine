@@ -52,6 +52,13 @@ class AdaptiveBundle {
   }
 }
 
+/// TB2 正常码率（固件 AUDIO_TOP_KBPS）。离线测试里 20 kbps 的转写和 32 kbps 一样准。
+/// 旧固件顶档是 32，掉到 20 时这里视为正常，不再一直占着高优先级。
+const kAudioTopKbps = 20;
+
+/// 积压不超过这么多帧（200 ms）就算健康，可以准备切回普通优先级。
+const kHealthyBacklog = 10;
+
 class AudioLink {
   int? _expected;
   int _lastSamples = 0;
@@ -96,7 +103,10 @@ class AudioLink {
       _healthySince = null;
       return true;
     }
-    if (coverage! < 0.97 || backlog > 5 || (kbps ?? 32) < 32) {
+    // 吊坠因为拥堵降到顶档以下时，先保持高优先级等它恢复。
+    // 积压 2～7 帧是正常的（不连耳机、毫无拥堵时实测也这样），
+    // 门槛定在 10：以前是 5，耳机通话过后会一直卡在高优先级，白白耗电。
+    if (coverage! < 0.97 || backlog > kHealthyBacklog || (kbps ?? kAudioTopKbps) < kAudioTopKbps) {
       _healthySince = null;
       return high;
     }

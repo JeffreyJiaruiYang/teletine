@@ -15,8 +15,9 @@ class LocalDb {
     final path = p.join(root, 'otolith_ring.sqlite3');
     _db = await openDatabase(
       path,
-      version: 3,
+      version: 4,
       onUpgrade: (db, oldV, newV) async {
+        if (oldV < 4) await _createTrash(db);
         if (oldV < 2) {
           await db.execute('ALTER TABLE transcripts ADD COLUMN audio_path TEXT');
         }
@@ -90,9 +91,22 @@ class LocalDb {
             payload TEXT NOT NULL
           )
         ''');
+        await _createTrash(db);
       },
     );
     return _db!;
+  }
+
+  /// 回收站：删除的条目整行存成 JSON，30 天后清掉。主表的查询完全不用管它。
+  static Future<void> _createTrash(DatabaseExecutor db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS trash (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        item_id INTEGER NOT NULL,
+        payload TEXT NOT NULL,
+        deleted_at TEXT NOT NULL
+      )
+    ''');
   }
 
   // ---------------- Settings ----------------
@@ -209,6 +223,49 @@ class LocalDb {
     await d.delete('items', where: 'id = ?', whereArgs: [id]);
   }
 
+  /// 软删除：先放进回收站，再从主表移走。
+  Future<void> trashItem(RingItem item) async {
+    final d = await db;
+    await d.transaction((txn) async {
+      await txn.insert('trash', {
+        'item_id': item.id,
+        'payload': jsonEncode(item.toRow()),
+        'deleted_at': nowStamp(),
+      });
+      await txn.delete('items', where: 'id = ?', whereArgs: [item.id]);
+    });
+  }
+
+  /// 回收站里的条目，新删的在前；顺手清掉 30 天前的。
+  Future<List<TrashedItem>> loadTrash() async {
+    final d = await db;
+    final cut = nowStamp(DateTime.now().subtract(const Duration(days: 30)));
+    await d.delete('trash', where: 'deleted_at < ?', whereArgs: [cut]);
+    final rows = await d.query('trash', orderBy: 'id DESC');
+    final out = <TrashedItem>[];
+    for (final r in rows) {
+      try {
+        out.add(TrashedItem(
+          trashId: (r['id'] as num).toInt(),
+          deletedAt: r['deleted_at'] as String,
+          item: RingItem.fromRow(
+            Map<String, dynamic>.from(jsonDecode(r['payload'] as String) as Map),
+          ),
+        ));
+      } catch (_) {}
+    }
+    return out;
+  }
+
+  Future<void> purgeTrash({int? trashId}) async {
+    final d = await db;
+    if (trashId == null) {
+      await d.delete('trash');
+    } else {
+      await d.delete('trash', where: 'id = ?', whereArgs: [trashId]);
+    }
+  }
+
   Future<void> restoreItem(RingItem item) async {
     final d = await db;
     await d.transaction((txn) async {
@@ -218,6 +275,7 @@ class LocalDb {
           where: 'id = ?', whereArgs: [item.id]);
       if (existing.isNotEmpty) row.remove('id');
       await txn.insert('items', row);
+      await txn.delete('trash', where: 'item_id = ?', whereArgs: [item.id]);
     });
   }
 
@@ -253,14 +311,52 @@ class LocalDb {
     await d.delete('transcripts', where: 'id = ?', whereArgs: [id]);
   }
 
-  Future<void> updateTranscriptSpeaker(int id, {required bool me}) async {
+  /// 用户手动改语气。'NEUTRAL' 表示不标语气（界面上不显示）。
+  Future<void> updateTranscriptEmotion(int id, String emotion, {String? event, bool setEvent = false}) async {
     final d = await db;
     await d.update(
       'transcripts',
-      {'me': me ? 1 : 0},
+      {'emotion': emotion, if (setEvent) 'event': event},
       where: 'id = ?',
       whereArgs: [id],
     );
+  }
+
+  Future<void> updateTranscriptSpeaker(int id, {required bool me, bool clearAudio = false}) async {
+    final d = await db;
+    await d.update(
+      'transcripts',
+      {'me': me ? 1 : 0, if (clearAudio) 'audio_path': null},
+      where: 'id = ?',
+      whereArgs: [id],
+    );
+  }
+
+  /// 转写页分页：按过滤条件先在库里粗筛，取 id < beforeId 的最新 limit 条（新→旧）。
+  Future<List<TranscriptLine>> loadTranscriptPage({
+    int? beforeId,
+    int limit = 300,
+    String speaker = 'all',
+    bool lite = false,
+  }) async {
+    final d = await db;
+    final where = <String>[];
+    final args = <Object?>[];
+    if (beforeId != null) {
+      where.add('id < ?');
+      args.add(beforeId);
+    }
+    if (speaker == 'me') where.add('me = 1 AND drop_reason IS NULL');
+    if (speaker == 'others') where.add('me = 0 AND drop_reason IS NULL');
+    if (lite) where.add("(drop_reason IS NULL OR drop_reason = '') AND length(text) >= 3");
+    final rows = await d.query(
+      'transcripts',
+      where: where.isEmpty ? null : where.join(' AND '),
+      whereArgs: args.isEmpty ? null : args,
+      orderBy: 'id DESC',
+      limit: limit,
+    );
+    return rows.map(TranscriptLine.fromRow).toList();
   }
 
   Future<List<TranscriptLine>> loadRecentTranscripts({int limit = 300}) async {
@@ -393,6 +489,7 @@ class LocalDb {
       await txn.delete('items');
       await txn.delete('transcripts');
       await txn.delete('day_cache');
+      await txn.delete('trash');
       if (clearSlides) {
         await txn.delete('slide_hits');
       }

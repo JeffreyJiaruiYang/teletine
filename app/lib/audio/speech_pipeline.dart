@@ -134,8 +134,15 @@ const Map<String, String> _wakeHomophones = {
   '嘿': '[嘿黑嗨]',
 };
 
+/// 叫搭档的名字也算唤醒：「饼饼帮我……」「饼饼撤销」「饼饼，把刚才那条删了」。
+/// 只叫一声「饼饼」不算，免得聊天里提到她就被当成命令。
+final RegExp _mascotWake = RegExp(
+  r'[饼丙并冰]\s*[饼丙并冰][\s,，、.。!！]*(?:[帮给替]\s*[我偶](?:\s*一下)?|(?=把|记|删|撤|取消|归档|完成|提醒|标))',
+);
+
 class WakeWordMatcher {
   WakeWordMatcher(String rawSpec) {
+    _patterns.add(_mascotWake);
     final phrases = rawSpec
         .split(RegExp(r'[,，、;\n；]+'))
         .map((e) => e.trim())
@@ -1280,10 +1287,8 @@ class _SpeechWorker {
   _AudioTagResult? _tagAudio(Float32List samples) {
     final tagger = _tagger;
     if (tagger == null || samples.length < kSpeechSampleRate ~/ 4) return null;
-    final stream = tagger.createStream();
     try {
-      stream.acceptWaveform(samples: samples, sampleRate: kSpeechSampleRate);
-      final events = tagger.compute(stream: stream, topK: 8);
+      final events = _tagEvents(tagger, samples);
       if (events.isEmpty) return null;
 
       var speechProb = 0.0;
@@ -1368,9 +1373,41 @@ class _SpeechWorker {
       );
     } catch (_) {
       return null;
-    } finally {
-      stream.free();
     }
+  }
+
+  /// CED-tiny 一次最多吃约 10 秒（187 个时间块），超过会在原生层 abort，把整个 app 带崩，
+  /// try/catch 也接不住。所以长片段切成不超过 9 秒的几段（最多 4 段，均匀分布），
+  /// 每个标签取各段里的最大概率。
+  static const _tagMaxSamples = kSpeechSampleRate * 9;
+  static const _tagMaxChunks = 4;
+
+  List<sherpa.AudioEvent> _tagEvents(sherpa.AudioTagging tagger, Float32List samples) {
+    final chunks = <Float32List>[];
+    if (samples.length <= _tagMaxSamples) {
+      chunks.add(samples);
+    } else {
+      final n = (samples.length / _tagMaxSamples).ceil().clamp(2, _tagMaxChunks);
+      final span = samples.length - _tagMaxSamples;
+      for (var i = 0; i < n; i++) {
+        final start = (span * i / (n - 1)).round();
+        chunks.add(Float32List.sublistView(samples, start, start + _tagMaxSamples));
+      }
+    }
+    final best = <String, sherpa.AudioEvent>{};
+    for (final chunk in chunks) {
+      final stream = tagger.createStream();
+      try {
+        stream.acceptWaveform(samples: chunk, sampleRate: kSpeechSampleRate);
+        for (final e in tagger.compute(stream: stream, topK: 8)) {
+          final had = best[e.name];
+          if (had == null || e.prob > had.prob) best[e.name] = e;
+        }
+      } finally {
+        stream.free();
+      }
+    }
+    return best.values.toList()..sort((a, b) => b.prob.compareTo(a.prob));
   }
 
   void _handleSpeechSegment(

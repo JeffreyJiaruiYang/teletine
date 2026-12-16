@@ -6,6 +6,7 @@ import '../theme/paper_theme.dart';
 import 'battery_chart_sheet.dart';
 import 'common.dart';
 import 'settings_sheet.dart';
+import 'voice_enroll_page.dart';
 
 /// 设备页（二级页面）：从首页顶栏的状态图标进来。
 /// 从上到下：饼干状态（含电量曲线）→ 今天推牌 → 声纹 → 固件与设备 → 诊断（折叠）。
@@ -77,55 +78,10 @@ class _DevicePageState extends State<DevicePage> {
         : '未录入';
   }
 
-  VoidCallback? _voiceTap(PendantController c, PaperPalette pal) => c.settings.voiceCheckEnabled && !c.enrollingVoice
-              ? () {
-                  if (!c.voiceEnrolled || c.voiceprintMismatch) {
-                    c.startVoiceEnroll(append: false);
-                    return;
-                  }
-                  showModalBottomSheet<void>(
-                    context: context,
-                    backgroundColor: pal.paper,
-                    showDragHandle: true,
-                    builder: (ctx) => SafeArea(
-                      child: Padding(
-                        padding: const EdgeInsets.fromLTRB(18, 4, 18, 20),
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            Text('声纹管理（${c.speakerModelLabel}）', style: pal.headStyle(size: 17)),
-                            const SizedBox(height: 6),
-                            Text(
-                              '当前已有 ${c.voiceSampleCount} 个声纹样本，门槛 ${c.settings.speakerThreshold.toStringAsFixed(2)}。不同场景（安静/室外/轻声）追加补录会更稳。',
-                              style: pal.serifStyle(size: 13.5, color: pal.muted),
-                            ),
-                            const SizedBox(height: 14),
-                            BigButton(
-                              label: '追加补录 10 秒（推荐）',
-                              pal: pal,
-                              onPressed: () {
-                                Navigator.pop(ctx);
-                                c.startVoiceEnroll(append: true);
-                              },
-                            ),
-                            const SizedBox(height: 8),
-                            BigButton(
-                              label: '清空并重新录入 15 秒',
-                              pal: pal,
-                              outline: true,
-                              onPressed: () {
-                                Navigator.pop(ctx);
-                                c.startVoiceEnroll(append: false);
-                              },
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  );
-                }
-              : null;
+  void _openVoice(PendantController c) => Navigator.push(
+        context,
+        MaterialPageRoute(builder: (_) => VoiceEnrollPage(controller: c)),
+      );
 
   Future<void> Function() _unbind(PendantController c) => () async {
             final ok = await showDialog<bool>(
@@ -143,7 +99,7 @@ class _DevicePageState extends State<DevicePage> {
             );
             if (ok == true) {
               final done = await c.unbindPendant();
-              if (context.mounted) {
+              if (mounted) {
                 ScaffoldMessenger.of(context).showSnackBar(
                   SnackBar(content: Text(done ? '已解除绑定，现在可由其他设备配对连接' : '解绑指令发送失败，请重试')),
                 );
@@ -154,7 +110,7 @@ class _DevicePageState extends State<DevicePage> {
   // ---------------- 1. 饼干状态 ----------------
   Widget _statusCard(PendantController c, PaperPalette pal) {
     final connected = c.linkState == 'connected';
-    final remain = connected && !c.batteryCharging
+    final remain = connected && !c.batteryCharging && !c.usbPower
         ? batteryRemainingText(c.batteryHistory, c.battery)
         : null;
     final link = connected
@@ -178,13 +134,24 @@ class _DevicePageState extends State<DevicePage> {
                 padding: const EdgeInsets.only(bottom: 6),
                 child: Row(
                   children: [
-                    if (c.batteryCharging) ...[
-                      Icon(Icons.battery_charging_full_rounded, size: 16, color: pal.accent),
+                    if (c.batteryCharging || c.usbPower) ...[
+                      Icon(
+                        c.batteryCharging ? Icons.battery_charging_full_rounded : Icons.power_rounded,
+                        size: 16,
+                        color: pal.accent,
+                      ),
                       const SizedBox(width: 3),
                     ],
                     Text(
-                      c.batteryCharging ? '充电中' : (connected ? '使用电池' : ''),
-                      style: pal.serifStyle(size: 13, color: c.batteryCharging ? pal.accent : pal.muted),
+                      c.batteryCharging
+                          ? '充电中'
+                          : c.usbPower
+                          ? '已充满 · 插着电'
+                          : (connected ? '使用电池' : ''),
+                      style: pal.serifStyle(
+                        size: 13,
+                        color: c.batteryCharging || c.usbPower ? pal.accent : pal.muted,
+                      ),
                     ),
                   ],
                 ),
@@ -312,7 +279,7 @@ class _DevicePageState extends State<DevicePage> {
       fwText = '连上后显示';
     } else if (fw == null || fw.isEmpty) {
       fwText = '读取中…';
-    } else if (fw == kRecommendedFirmware) {
+    } else if (firmwareUpToDate(fw)) {
       fwText = '$fw · 最新';
     } else {
       fwText = '$fw · 推荐 $kRecommendedFirmware';
@@ -339,7 +306,7 @@ class _DevicePageState extends State<DevicePage> {
     final fwOld = c.linkState == 'connected' &&
         c.firmwareVersion != null &&
         c.firmwareVersion!.isNotEmpty &&
-        c.firmwareVersion != kRecommendedFirmware;
+        !firmwareUpToDate(c.firmwareVersion!);
 
     return Scaffold(
       backgroundColor: pal.paper,
@@ -373,7 +340,7 @@ class _DevicePageState extends State<DevicePage> {
                 valueColor: c.voiceprintMismatch ? pal.accent : null,
                 pal: pal,
                 last: true,
-                onTap: _voiceTap(c, pal),
+                onTap: c.speakerModelAvailable ? () => _openVoice(c) : null,
               ),
             ),
             _section(pal, '固件与设备'),
@@ -399,6 +366,7 @@ class _DevicePageState extends State<DevicePage> {
                   '合包 ${c.audioBundles} · 合计 ${c.bundledFrames} 帧 · 异常 ${c.invalidBundles}\n'
                   'Opus 解码 ${c.opusDecodedFrames} 帧${c.opusDecodeErrors > 0 ? ' · 错 ${c.opusDecodeErrors}' : ''}\n'
                   '六轴 ${!c.settings.imuCounting ? '已关闭（休眠）' : c.imuActive ? '100 Hz' : '未收到'} · 待整理 ${c.pendingCount} 条'
+                  '${c.batteryMillivolt != null ? '\n电池 ${c.batteryMillivolt} mV · ${c.powerStateKnown ? '充电状态由饼干报告' : '充电状态按电量推测（旧固件）'}' : ''}'
                   '${c.opusLastError != null ? '\n解码异常：${c.opusLastError}' : ''}',
                   style: pal.typeStyle(size: 11.5, height: 1.8),
                 ),

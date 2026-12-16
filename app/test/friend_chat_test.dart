@@ -59,6 +59,10 @@ class _Controller extends Fake implements PendantController {
   @override
   String get linkState => 'offline';
   @override
+  int get commandReplySeq => 0;
+  @override
+  String? get commandReply => null;
+  @override
   void addListener(VoidCallback listener) {}
   @override
   void removeListener(VoidCallback listener) {}

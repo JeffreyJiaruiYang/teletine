@@ -14,8 +14,6 @@ import '../search/local_search.dart';
 import 'search_page.dart';
 import 'friend_personality.dart';
 
-part 'friend_chat.dart';
-
 /// 搭档根据连接、语音和任务状态切换动作。
 ///   吊坠断开 → 睡觉；正在听 → 竖耳朵；正在整理 → 思考；刚记下一条 → 蹦起来（几秒后回去）；
 ///   刚连上或安静了好几分钟 → 伸一次懒腰；其他 → 待机。
@@ -28,7 +26,6 @@ class MascotFriend extends StatefulWidget {
     this.completions = 0,
     this.onTap,
     this.clock = DateTime.now,
-    this.tabHints = false,
   });
 
   final PendantController controller;
@@ -37,8 +34,6 @@ class MascotFriend extends StatefulWidget {
   final int completions;
   final VoidCallback? onTap;
   final DateTime Function() clock;
-  /// 旧版带标签页的主页：切到某页时给这一页的提示，不主动聊。
-  final bool tabHints;
 
   @override
   State<MascotFriend> createState() => _MascotFriendState();
@@ -63,6 +58,12 @@ class _MascotFriendState extends State<MascotFriend> {
   int _topic = 0;
   bool _answered = false;
   Timer? _talkTimer;
+  int _lastReplySeq = 0;
+
+  // 有声：点选时用搭档的短音回一声。默认静音。
+  late final _player = ClipPlayer(c.replayGate);
+  bool _sound = false, _chirping = false;
+  Timer? _chirpTimeout;
 
   PendantController get c => widget.controller;
 
@@ -71,6 +72,7 @@ class _MascotFriendState extends State<MascotFriend> {
     super.initState();
     _lastFreshId = c.freshItemId;
     _lastLink = c.linkState;
+    _lastReplySeq = c.commandReplySeq;
     c.addListener(_changed);
     _scheduleIdleStretch();
     unawaited(_loadMoments());
@@ -88,23 +90,36 @@ class _MascotFriendState extends State<MascotFriend> {
     } catch (_) {}
   }
 
-  List<({Moment? m, Exchange? care})> get _topics => [
-    if (careLine(widget.clock()) case final care?) (m: null, care: care),
-    for (final m in _moments) (m: m, care: null),
-    (m: null, care: null),
-  ];
+  /// 话题轮换：关心一句、片段、饼饼自己的生活、偶尔教一句命令，最后是性格开场。
+  /// 片段和她自己的事穿插着说，不会一直「那天……那天……」。
+  List<({Moment? m, Exchange? care})> get _topics {
+    final now = widget.clock();
+    final out = <({Moment? m, Exchange? care})>[
+      if (careLine(now) case final care?) (m: null, care: care),
+    ];
+    final ms = _moments.take(6).toList();
+    var life = 0;
+    for (var i = 0; i < ms.length; i++) {
+      out.add((m: ms[i], care: null));
+      if (i == 0) out.add((m: null, care: lifeLine(_preset, now, salt: life++)));
+      if (i == 1) out.add((m: null, care: commandTip(now)));
+      if (i == 3) out.add((m: null, care: lifeLine(_preset, now, salt: life++)));
+    }
+    if (ms.isEmpty) {
+      out.add((m: null, care: lifeLine(_preset, now)));
+      out.add((m: null, care: commandTip(now)));
+    }
+    if (ms.length < 2) out.add((m: null, care: lifeLine(_preset, now, salt: 1)));
+    out.add((m: null, care: null));
+    return out;
+  }
 
   ({Moment? m, Exchange? care}) get _current {
     final t = _topics;
     return t[_topic % t.length];
   }
 
-  // 旧版界面切到某个标签页时，仍给这一页的提示
-  bool get _tabHint =>
-      widget.tabHints && const {'log', 'memo', 'cal', 'said'}.contains(c.activeTab);
-
   String _talkText() {
-    if (_tabHint) return _prompt();
     final t = _current;
     if (t.care != null) return _answered ? t.care!.response : t.care!.question;
     final line = talkLine(_preset, t.m, widget.clock(), _answered);
@@ -119,16 +134,18 @@ class _MascotFriendState extends State<MascotFriend> {
         (t.m != null ? '想起来了' : null);
   }
 
-  void _nextTopic() {
+  void _nextTopic({bool chirp = false}) {
     setState(() {
       _topic = (_topic + 1) % _topics.length;
       _answered = false;
     });
+    if (chirp) _chirp();
     _scheduleTalk();
   }
 
   void _answer() {
     setState(() => _answered = true);
+    _chirp();
     // 接完话停一会儿，再换下一个话题
     _scheduleTalk(const Duration(seconds: 40));
   }
@@ -140,6 +157,41 @@ class _MascotFriendState extends State<MascotFriend> {
       unawaited(_loadMoments());
       _nextTopic();
     });
+  }
+
+  void _toggleSound() {
+    setState(() => _sound = !_sound);
+    if (_sound) {
+      _chirp();
+    } else {
+      _chirpTimeout?.cancel();
+      _chirping = false;
+      unawaited(_player.stop());
+    }
+  }
+
+  void _chirp() {
+    if (!_sound || _chirping) return;
+    if (c.enrollingVoice || c.heard.busy || c.replayGate.muted) {
+      _say('正在收音或回放，这句先轻声说。');
+      return;
+    }
+    setState(() => _chirping = true);
+    void finish(bool error) {
+      _chirpTimeout?.cancel();
+      if (!mounted) return;
+      setState(() {
+        _chirping = false;
+        if (error) _sound = false;
+      });
+      if (error) _say('这次没能出声，已切回静音。');
+    }
+
+    _chirpTimeout = Timer(const Duration(seconds: 2), () {
+      unawaited(_player.stop());
+      finish(true);
+    });
+    unawaited(_player.chirp(companionVoice(_preset, question: !_answered), finish));
   }
 
   void _openDay(Moment m) {
@@ -231,6 +283,18 @@ class _MascotFriendState extends State<MascotFriend> {
   void _changed() {
     if (!mounted) return;
 
+    if (c.commandReplySeq != _lastReplySeq) {
+      _lastReplySeq = c.commandReplySeq;
+      final reply = c.commandReply;
+      if (reply != null) {
+        _play('done', _doneFor);
+        _say(reply, d: const Duration(seconds: 5));
+        _lastFreshId = c.freshItemId;
+        setState(() {});
+        return;
+      }
+    }
+
     if (c.freshItemId != null && c.freshItemId != _lastFreshId) {
       _lastFreshId = c.freshItemId;
       _play('done', _doneFor);
@@ -273,6 +337,8 @@ class _MascotFriendState extends State<MascotFriend> {
     _oneShotTimer?.cancel();
     _idleTimer?.cancel();
     _bubbleTimer?.cancel();
+    _chirpTimeout?.cancel();
+    unawaited(_player.stop());
     super.dispose();
   }
 
@@ -288,8 +354,7 @@ class _MascotFriendState extends State<MascotFriend> {
           'think' => '等一下，我理一理…',
           _ => _talkText(),
         };
-    final talking =
-        _bubble == null && !_tabHint && (base == 'idle' || base == 'sleep');
+    final talking = _bubble == null && (base == 'idle' || base == 'sleep');
     final topic = _current;
     final choice = _choice;
     return LayoutBuilder(
@@ -351,11 +416,17 @@ class _MascotFriendState extends State<MascotFriend> {
                     ),
                     child: _Bubble(
                       key: ValueKey(message),
-                      onChat: () => _chat(
-                        context,
-                        c,
-                        widget.style ?? companion.value,
-                        pal,
+                      trailing: IconButton(
+                        tooltip: _sound ? '有声（点一下静音）' : '静音（点一下让她出声）',
+                        visualDensity: VisualDensity.compact,
+                        padding: EdgeInsets.zero,
+                        constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+                        color: _sound ? pal.accent : pal.muted,
+                        onPressed: _toggleSound,
+                        icon: Icon(
+                          _sound ? Icons.volume_up_rounded : Icons.volume_off_rounded,
+                          size: 17,
+                        ),
                       ),
                       text: message,
                       pal: pal,
@@ -373,14 +444,15 @@ class _MascotFriendState extends State<MascotFriend> {
                           if (topic.m != null)
                             TextButton(
                               onPressed: () => _openDay(topic.m!),
-                              child: const Text('看看那天'),
+                              child: Text('看看${topic.m!.dayRef(widget.clock())}'),
                             ),
                           if (_topics.length > 1)
                             TextButton(
-                              onPressed: _nextTopic,
+                              onPressed: () => _nextTopic(chirp: true),
                               style: TextButton.styleFrom(foregroundColor: pal.muted),
                               child: const Text('换一个'),
                             ),
+
                         ],
                       ),
                     ),
@@ -413,20 +485,15 @@ class _Bubble extends StatelessWidget {
     this.style,
     required this.text,
     required this.pal,
-    this.onChat,
+    this.trailing,
   });
-  final VoidCallback? onChat;
+  final Widget? trailing;
   final String text;
   final PaperPalette pal;
   @override
   Widget build(BuildContext context) => Semantics(
     liveRegion: true,
-    button: onChat != null,
-    onTapHint: onChat == null ? null : '和搭档聊两句',
-    child: GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onTap: onChat,
-      child: Stack(
+    child: Stack(
         clipBehavior: Clip.none,
         children: [
           Padding(
@@ -441,7 +508,7 @@ class _Bubble extends StatelessWidget {
                 padding: EdgeInsets.fromLTRB(
                   17,
                   21,
-                  onChat == null ? 20 : 30,
+                  trailing == null ? 20 : 34,
                   16,
                 ),
                 child: Text(
@@ -455,17 +522,8 @@ class _Bubble extends StatelessWidget {
               ),
             ),
           ),
-          if (onChat != null)
-            Positioned(
-              right: 10,
-              top: 13,
-              bottom: 0,
-              child: Icon(
-                Icons.chevron_right_rounded,
-                color: pal.muted,
-                size: 17,
-              ),
-            ),
+          if (trailing != null)
+            Positioned(right: 4, top: 12, child: trailing!),
           Positioned(
             left: 13,
             top: 0,
@@ -505,7 +563,6 @@ class _Bubble extends StatelessWidget {
           ),
         ],
       ),
-    ),
   );
 }
 

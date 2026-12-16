@@ -11,6 +11,16 @@ const String kGtcrnAssetPath = 'assets/models/gtcrn_simple.onnx';
 const String kGtcrnFileName = 'gtcrn_simple.onnx';
 const int kPlaybackSampleRate = 16000;
 
+/// 删掉一句的原声和旁边的降噪副本（比如改标为「别人」时：只留自己的声音）。
+Future<void> deleteClip(String rawWavPath) async {
+  for (final path in {rawWavPath, cleanWavPathFor(rawWavPath)}) {
+    try {
+      final f = File(path);
+      if (await f.exists()) await f.delete();
+    } catch (_) {}
+  }
+}
+
 /// Companion denoised WAV path right beside the preserved raw WAV.
 String cleanWavPathFor(String rawWavPath) {
   if (rawWavPath.endsWith('.clean.wav')) return rawWavPath;

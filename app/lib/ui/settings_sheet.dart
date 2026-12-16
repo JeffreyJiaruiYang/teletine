@@ -6,6 +6,8 @@ import '../audio/model_manager.dart';
 import '../ble/pendant_controller.dart';
 import '../models/app_models.dart';
 import '../theme/paper_theme.dart';
+import 'voice_enroll_page.dart';
+import 'trash_page.dart';
 
 /// Editorial paper-and-ink Settings Sheet:
 /// - Bring-your-own OpenAI-compatible API (DeepSeek / Qwen / OpenAI / LM Studio)
@@ -610,32 +612,15 @@ class _SettingsSheetState extends State<SettingsSheet> {
                             runSpacing: 6,
                             children: [
                               HairlineButton(
-                                label: c.voiceEnrolled ? '重新录入 (15s)' : '录入声纹 (15s)',
+                                label: c.voiceEnrolled ? '管理声纹' : '录入声纹',
                                 palette: pal,
                                 compact: true,
                                 filled: !c.voiceEnrolled || c.voiceprintMismatch,
-                                onPressed: c.enrollingVoice
-                                    ? null
-                                    : () => c.startVoiceEnroll(append: false),
+                                onPressed: () => Navigator.push(
+                                  context,
+                                  MaterialPageRoute(builder: (_) => VoiceEnrollPage(controller: c)),
+                                ),
                               ),
-                              if (c.voiceEnrolled && !c.voiceprintMismatch)
-                                HairlineButton(
-                                  label: '追加补录 (10s)',
-                                  palette: pal,
-                                  compact: true,
-                                  secondary: true,
-                                  onPressed: c.enrollingVoice
-                                      ? null
-                                      : () => c.startVoiceEnroll(append: true),
-                                ),
-                              if (c.voiceEnrolled)
-                                HairlineButton(
-                                  label: '清除',
-                                  palette: pal,
-                                  compact: true,
-                                  secondary: true,
-                                  onPressed: c.enrollingVoice ? null : c.clearVoiceprint,
-                                ),
                             ],
                           ),
                         ],
@@ -675,6 +660,31 @@ class _SettingsSheetState extends State<SettingsSheet> {
                   ],
 
                   const SizedBox(height: 16),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      HairlineButton(
+                        label: '可以这样跟饼饼说',
+                        palette: pal,
+                        secondary: true,
+                        compact: true,
+                        onPressed: () => Navigator.of(context).push(MaterialPageRoute<void>(
+                          builder: (_) => VoiceCommandsPage(controller: c),
+                        )),
+                      ),
+                      HairlineButton(
+                        label: '回收站',
+                        palette: pal,
+                        secondary: true,
+                        compact: true,
+                        onPressed: () => Navigator.of(context).push(MaterialPageRoute<void>(
+                          builder: (_) => TrashPage(controller: c),
+                        )),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
                   Row(
                     children: [
                       Expanded(

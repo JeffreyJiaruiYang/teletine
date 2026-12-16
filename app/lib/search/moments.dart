@@ -73,6 +73,13 @@ class Moment {
   String get time => stamp.substring(11, 16);
   bool get sound => soundLabels.containsKey(topic);
 
+  /// 说「今天 / 昨天 / 那天」：今天的片段不该叫「那天」。
+  String dayRef(DateTime now) => day == todayYmd(now)
+      ? '今天'
+      : day == todayYmd(DateTime(now.year, now.month, now.day - 1))
+      ? '昨天'
+      : '那天';
+
   String when(DateTime now) {
     final date = DateTime.parse(day);
     final prefix = day == todayYmd(now)

@@ -36,6 +36,24 @@ void main() {
     expect(link.measure(38000, 588800, talking: true), isTrue);
   });
 
+  test('normal 3-7 frame backlog lets high priority relax after 30 s', () {
+    final link = AudioLink()..kbps = kAudioTopKbps;
+    link.measure(0, 0, talking: false);
+    link.high = true;
+    var samples = 0;
+    var relaxed = false;
+    for (var t = 2000; t <= 40000; t += 2000) {
+      samples += 2000 * 16;
+      link.backlog = 3 + (t ~/ 2000) % 5; // 3..7, like a quiet link at 20 kbps
+      link.high = link.measure(t, samples, talking: false);
+      if (!link.high) relaxed = true;
+    }
+    expect(relaxed, isTrue);
+    // a real congestion spike still pulls it back up
+    link.backlog = 12;
+    expect(link.measure(42000, samples + 32000, talking: false), isTrue);
+  });
+
   test(
     'preserves VBR frame boundaries and byte order at sequence rollover',
     () {

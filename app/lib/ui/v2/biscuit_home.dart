@@ -147,7 +147,7 @@ class _BiscuitHomeState extends State<BiscuitHome> {
   /// 未完成任务置顶；其余按天倒序，已完成任务沉到当天底部。
   (List<RingItem>, List<(String, List<RingItem>)>) _arrange() {
     final visible = c.items
-        .where((i) => i.kind == 'task' || i.kind == 'memo' || i.kind == 'log')
+        .where((i) => i.kind == 'task' || (i.kind == 'memo' && !i.done) || i.kind == 'log')
         .toList();
     final open = visible.where((i) => i.kind == 'task' && !i.doneNow()).toList()
       ..sort((a, b) => (a.when ?? a.time).compareTo(b.when ?? b.time));

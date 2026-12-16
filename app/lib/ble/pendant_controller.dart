@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -8,17 +9,21 @@ import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:flutter_reactive_ble/flutter_reactive_ble.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../audio/audio_front.dart';
 import '../audio/model_manager.dart';
 import '../audio/opus_channel.dart';
+import '../audio/playback_denoiser.dart';
 import '../audio/replay_gate.dart';
 import '../audio/speech_pipeline.dart';
 import '../llm/organizer_service.dart';
+import '../llm/quick_commands.dart';
 import '../models/app_models.dart';
 import '../sensors/slide_fusion.dart';
 import '../sensors/sound_click.dart';
 import '../storage/local_db.dart';
+import 'charge_estimate.dart';
 import 'opus_bundle.dart';
 
 // Omi BLE GATT UUIDs (from firmware/omi_devkit_softoff/src/transport.c & button.c)
@@ -31,11 +36,30 @@ final _imuService = Uuid.parse('32403790-0000-1000-7450-BF445E5829A2');
 final _imuData = Uuid.parse('32403791-0000-1000-7450-BF445E5829A2');
 final _batteryService = Uuid.parse('180F');
 final _batteryLevel = Uuid.parse('2A19');
+// Teletine 真实供电状态（固件 2.0.12 起）：flags bit0=插着 USB, bit1=正在充电；毫伏 LE16
+final _powerService = Uuid.parse('54540000-7454-4000-8000-000000000001');
+final _powerState = Uuid.parse('54540001-7454-4000-8000-000000000001');
 final _disService = Uuid.parse('180A');
 final _disFirmware = Uuid.parse('2A26');
 
 /// 这版 app 配套的吊坠固件。设备页拿它和吊坠报上来的版本比。
-const kRecommendedFirmware = '2.0.11-tb2-led6';
+const kRecommendedFirmware = '2.0.13-tb2-20k-imu0-pwr';
+
+/// 只比前面的数字版本号（2.0.13），后面的后缀只是说明。饼干上的比推荐的新也算最新。
+bool firmwareUpToDate(String fw, [String recommended = kRecommendedFirmware]) {
+  List<int> nums(String v) => RegExp(r'^\d+(?:\.\d+)*')
+      .stringMatch(v.trim())
+      ?.split('.')
+      .map(int.parse)
+      .toList() ?? const [];
+  final a = nums(fw), b = nums(recommended);
+  if (a.isEmpty) return false;
+  for (var i = 0; i < 3; i++) {
+    final x = i < a.length ? a[i] : 0, y = i < b.length ? b[i] : 0;
+    if (x != y) return x > y;
+  }
+  return true;
+}
 // Yuyin / Teletine encrypted control service (write 0x01 = unbind owner)
 final _ctrlService = Uuid.parse('5975796E-0000-4000-8000-000000000000');
 final _ctrlChar = Uuid.parse('5975796E-0001-4000-8000-000000000000');
@@ -105,15 +129,31 @@ class PendantController extends ChangeNotifier {
   String? _connectedId;
   int? battery;
   bool batteryCharging = false;
+  /// 插着 USB 电（新固件才知道）；插着但不在充 = 充满了
+  bool usbPower = false;
+  final _charge = ChargeEstimator();
+  int? _battRaw;
   int? _battValley;
   int? _battPeak;
   /// 吊坠报上来的固件版本（设备信息服务），读不到时为 null
   String? firmwareVersion;
+  /// 吊坠直接告诉我们是否在充电时为 true；旧固件只能靠电量回升去猜
+  bool powerStateKnown = false;
+  int? batteryMillivolt;
+  StreamSubscription? _powerSub;
   int _lastBattSaveMs = 0;
   bool _lastBattSavedCharging = false;
   final List<int> _battRecentRaw = [];
   bool bleEncrypted = false;
   bool _unbindPaused = false;
+
+  /// 上次连上的吊坠。断开后先直接连它（不用扫描），连不上再扫描。
+  String? _lastDeviceId;
+  Timer? _reconnectTimer;
+  Timer? _scanTimeout;
+  int _reconnectAttempts = 0;
+  DateTime? _droppedAt;
+  static const _reconnectDelays = [3, 5, 10, 20, 30];
   bool imuActive = false;
   int lostPackets = 0;
   int audioPackets = 0;
@@ -151,6 +191,14 @@ class PendantController extends ChangeNotifier {
 
   // Data
   List<RingItem> items = [];
+
+  /// 最近一次能撤销的操作（语音或手动）。只留一步，说「饼饼撤销」或点撤销。
+  ({String label, Future<void> Function() run})? _undo;
+  bool get canUndo => _undo != null;
+
+  /// 饼饼对最近一条语音命令的回话，主页气泡会说出来。
+  String? commandReply;
+  int commandReplySeq = 0;
   List<PendingCompletion> pendingCompletions = [];
   List<TranscriptLine> transcripts = [];
   SlideBreakdown slideToday = const SlideBreakdown();
@@ -246,13 +294,14 @@ class PendantController extends ChangeNotifier {
       }
     });
 
-    _scanAndConnect();
+    unawaited(_startLink());
   }
 
   Future<void> reloadAllData() async {
     items = await db.loadItems();
     pendingCompletions = await _loadActivePendingCompletions();
     transcripts = await db.loadRecentTranscripts(limit: 300);
+    _trViewKey = null; // 转写页下次打开时按过滤条件重新取
     slideToday = await db.loadTodaySlideBreakdown();
     slideDays = await db.loadSlideDays();
     batteryHistory = await db.loadBatteryHistory(hours: 48);
@@ -391,26 +440,50 @@ class PendantController extends ChangeNotifier {
   }
 
   // ---------------- BLE Connection ----------------
+  Future<void> _startLink() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      _lastDeviceId = prefs.getString('last_ble_device');
+    } catch (_) {}
+    _reconnect();
+  }
+
+  /// 有记住的吊坠：先直接连两次，之后直接连和扫描轮流来。
+  void _reconnect() {
+    final id = _lastDeviceId;
+    if (id != null && (_reconnectAttempts == 0 || _reconnectAttempts.isOdd)) {
+      linkState = 'scanning';
+      notifyListeners();
+      _connect(id);
+    } else {
+      _scanAndConnect();
+    }
+  }
+
+  /// 扫描一定要按音频服务过滤：熄屏时安卓（尤其三星）会直接屏蔽不带过滤的扫描，
+  /// 结果就是 app 在后台一直扫不到，一打开 app 才连上。固件的广播包里一直带着这个 UUID。
   void _scanAndConnect() {
     linkState = 'scanning';
     notifyListeners();
     _scanSub?.cancel();
+    _scanTimeout?.cancel();
+    _scanTimeout = Timer(const Duration(seconds: 25), () {
+      _scanSub?.cancel();
+      if (_connectedId == null) _scheduleReconnect();
+    });
     _scanSub = _ble
-        .scanForDevices(withServices: [], scanMode: ScanMode.lowLatency)
+        .scanForDevices(withServices: [_audioService], scanMode: ScanMode.lowLatency)
         .listen(
       (d) {
-        final name = d.name.toLowerCase();
-        final match = d.serviceUuids.contains(_audioService) ||
-            name.startsWith('omi') ||
-            name.startsWith('friend') ||
-            name.startsWith('teletine') ||
-            name.startsWith('yuyin');
-        if (!match) return;
+        _scanTimeout?.cancel();
         _scanSub?.cancel();
         deviceName = d.name.isEmpty ? 'Omi' : d.name;
         _connect(d.id);
       },
-      onError: (_) => _scheduleReconnect(),
+      onError: (_) {
+        _scanTimeout?.cancel();
+        _scheduleReconnect();
+      },
     );
   }
 
@@ -436,6 +509,19 @@ class PendantController extends ChangeNotifier {
           _fragBuf.clear();
           _lastFragIdx = -1;
           linkState = 'connected';
+          final dropped = _droppedAt;
+          debugPrint('TeletineLink connected id=${id.substring(id.length - 5)} '
+              'after=${dropped == null ? '-' : '${DateTime.now().difference(dropped).inSeconds}s'} '
+              'attempts=$_reconnectAttempts');
+          _droppedAt = null;
+          _reconnectAttempts = 0;
+          _reconnectTimer?.cancel();
+          if (_lastDeviceId != id) {
+            _lastDeviceId = id;
+            unawaited(SharedPreferences.getInstance()
+                .then((p) => p.setString('last_ble_device', id))
+                .catchError((_) => false));
+          }
           notifyListeners();
           try {
             await _ble.requestMtu(deviceId: id, mtu: 247);
@@ -547,6 +633,12 @@ class PendantController extends ChangeNotifier {
       return false;
     }
     _unbindPaused = true;
+    _reconnectTimer?.cancel();
+    _scanTimeout?.cancel();
+    _lastDeviceId = null;
+    unawaited(SharedPreferences.getInstance()
+        .then((p) => p.remove('last_ble_device'))
+        .catchError((_) => false));
     _scanSub?.cancel();
     _connSub?.cancel();
     _audioSub?.cancel();
@@ -559,7 +651,12 @@ class PendantController extends ChangeNotifier {
     _battValley = null;
     _battPeak = null;
     _battRecentRaw.clear();
+    _powerSub?.cancel();
+    _powerSub = null;
+    powerStateKnown = false;
     firmwareVersion = null;
+    batteryMillivolt = null;
+    usbPower = false;
     bleEncrypted = false;
     imuActive = false;
     linkState = 'disconnected';
@@ -631,6 +728,7 @@ class PendantController extends ChangeNotifier {
     _subscribeImu(id);
 
     unawaited(_readFirmwareVersion(id));
+    _subscribePower(id);
 
     _batteryTimer?.cancel();
     await _readBattery(id);
@@ -646,8 +744,88 @@ class PendantController extends ChangeNotifier {
         deviceId: id,
       ));
       firmwareVersion = String.fromCharCodes(v).trim();
+      debugPrint('TeletineLink firmware=$firmwareVersion');
       notifyListeners();
     } catch (_) {}
+  }
+
+  void _applyPower(List<int> v) {
+    if (v.isEmpty) return;
+    if (!powerStateKnown) unawaited(_restoreCharge());
+    powerStateKnown = true;
+    final chg = v[0] & 0x02 != 0, usb = v[0] & 0x01 != 0;
+    if (chg != batteryCharging || usb != usbPower || !_powerLogged) {
+      _powerLogged = true;
+      debugPrint('TeletinePower usb=$usb charging=$chg mv=${v.length >= 3 ? v[1] | (v[2] << 8) : '-'}');
+    }
+    batteryCharging = chg;
+    usbPower = usb;
+    if (v.length >= 3) batteryMillivolt = v[1] | (v[2] << 8);
+    final wasStart = _charge.startAt;
+    _charge.onPower(
+      usb: v[0] & 0x01 != 0,
+      charging: batteryCharging,
+      shown: battery,
+      raw: _battRaw,
+      now: DateTime.now(),
+    );
+    if (_charge.startAt != wasStart) unawaited(_saveCharge());
+    notifyListeners();
+  }
+
+  bool _powerLogged = false;
+  bool _chargeRestored = false;
+  Future<void> _restoreCharge() async {
+    if (_chargeRestored) return;
+    _chargeRestored = true;
+    try {
+      final raw = (await SharedPreferences.getInstance()).getString('charge_est');
+      if (raw == null) return;
+      // 重启前就在充：接着上次的起点算（插上前的电量比重启后读到的电压更准）
+      _charge.restore(Map<String, Object?>.from(jsonDecode(raw) as Map), DateTime.now());
+    } catch (_) {}
+  }
+
+  Future<void> _saveCharge() async {
+    try {
+      (await SharedPreferences.getInstance()).setString('charge_est', jsonEncode(_charge.toJson()));
+    } catch (_) {}
+  }
+
+  String? _gattRefreshedFor;
+  Future<void> _refreshGattAndResubscribe(String id) async {
+    try {
+      await _ble.clearGattCache(id);
+      await _ble.discoverAllServices(id);
+      final has = (await _ble.getDiscoveredServices(id)).any((sv) => sv.id == _powerService);
+      final services = (await _ble.getDiscoveredServices(id)).map((sv) => sv.id.toString().substring(0, 8)).join(',');
+      debugPrint('TeletinePower gatt cache cleared, power service ${has ? 'found' : 'still missing'} services=$services');
+      if (has && _connectedId == id) _subscribePower(id);
+    } catch (e) {
+      debugPrint('TeletinePower gatt refresh failed: $e');
+    }
+  }
+
+  void _subscribePower(String id) {
+    _powerSub?.cancel();
+    powerStateKnown = false;
+    final q = QualifiedCharacteristic(
+      serviceId: _powerService,
+      characteristicId: _powerState,
+      deviceId: id,
+    );
+    _powerLogged = false;
+    _ble.readCharacteristic(q).then(_applyPower, onError: (Object e) {
+      debugPrint('TeletinePower read failed: $e');
+      // 刷了新固件后，手机可能还记着旧的服务列表（加密配对的设备安卓会缓存），
+      // 新加的充电状态特征就「找不到」。清一次缓存、重新发现服务再订阅。
+      if ('$e'.contains('not found') && _gattRefreshedFor != id) {
+        _gattRefreshedFor = id;
+        unawaited(_refreshGattAndResubscribe(id));
+      }
+    });
+    _powerSub = _ble.subscribeToCharacteristic(q).listen(_applyPower,
+        onError: (Object e) => debugPrint('TeletinePower subscribe failed: $e'));
   }
 
   Future<void> _readBattery(String id) async {
@@ -671,9 +849,11 @@ class PendantController extends ChangeNotifier {
         _battValley = _battValley == null ? smooth : (smooth < _battValley! ? smooth : _battValley!);
         _battPeak = _battPeak == null ? smooth : (smooth > _battPeak! ? smooth : _battPeak!);
 
-        // 电量比最低点回升 >= 4% 才算充电。只看平滑后的值：
-        // 单次 ADC 跳变（蓝牙发射时电压抖动）不再让它误报充电。
-        if (!batteryCharging) {
+        // 新固件直接报充电状态；旧固件才靠「电量比最低点回升 >= 4%」去猜。
+        // 只看平滑后的值：单次 ADC 跳变（蓝牙发射时电压抖动）不再让它误报充电。
+        if (powerStateKnown) {
+          // batteryCharging 由 _applyPower 设置
+        } else if (!batteryCharging) {
           if (smooth - _battValley! >= 4) {
             batteryCharging = true;
             _battPeak = smooth;
@@ -685,10 +865,16 @@ class PendantController extends ChangeNotifier {
           }
         }
 
+        _battRaw = smooth;
+        // 新固件：充电时按电流 × 时间估，充满显示 100%，拔掉后先稳几分钟（见 ChargeEstimator）
+        final est = powerStateKnown
+            ? _charge.display(raw: smooth, shown: battery, now: DateTime.now())
+            : null;
         // Prevent tiny +1~2% upward ADC wobble while discharging
-        final nextDisplay = (!batteryCharging && battery != null && smooth > battery! && smooth - battery! <= 2)
-            ? battery!
-            : smooth;
+        final nextDisplay = est ??
+            ((!batteryCharging && battery != null && smooth > battery! && smooth - battery! <= 2)
+                ? battery!
+                : smooth);
 
         battery = nextDisplay;
         // 每 30 秒读一次电量，但曲线只每 2 分钟（或充电状态变化时）存一个点
@@ -715,19 +901,32 @@ class PendantController extends ChangeNotifier {
     _battValley = null;
     _battPeak = null;
     _battRecentRaw.clear();
+    _powerSub?.cancel();
+    _powerSub = null;
+    powerStateKnown = false;
     firmwareVersion = null;
+    batteryMillivolt = null;
     bleEncrypted = false;
     imuActive = false;
     linkState = 'disconnected';
     notifyListeners();
     if (_unbindPaused) return;
-    Future.delayed(const Duration(seconds: 3), () {
-      if (_connectedId == null && !_unbindPaused) _scanAndConnect();
+    if (_droppedAt == null) {
+      _droppedAt = DateTime.now();
+      debugPrint('TeletineLink dropped');
+    }
+    // 退避重试：一直 3 秒一次会撞上安卓「30 秒内最多开 5 次扫描」的限制，之后扫描静默失效。
+    final delay = _reconnectDelays[_reconnectAttempts.clamp(0, _reconnectDelays.length - 1)];
+    _reconnectAttempts++;
+    _reconnectTimer?.cancel();
+    _reconnectTimer = Timer(Duration(seconds: delay), () {
+      if (_connectedId == null && !_unbindPaused) _reconnect();
     });
   }
 
   void manualReconnect() {
     _unbindPaused = false;
+    _reconnectAttempts = 0;
     _scanSub?.cancel();
     _connSub?.cancel();
     _scheduleReconnect();
@@ -982,8 +1181,14 @@ class PendantController extends ChangeNotifier {
   }
 
   // ---------------- Voiceprint Enrollment ----------------
-  void startVoiceEnroll({bool append = false}) {
+  /// 最近一次录入的结果：null = 还没出结果（录音中或没录过）
+  bool? lastEnrollOk;
+  double? lastEnrollSpeechSecs;
+
+  void startVoiceEnroll({bool append = false, int? seconds}) {
     if (enrollingVoice) return;
+    lastEnrollOk = null;
+    lastEnrollSpeechSecs = null;
     if (!speakerModelAvailable) {
       enrollStatusText = '请先下载声纹模型（ERes2Net / CAM++）';
       notifyListeners();
@@ -994,7 +1199,7 @@ class PendantController extends ChangeNotifier {
       notifyListeners();
       return;
     }
-    final durSecs = append ? 10 : 15;
+    final durSecs = seconds ?? (append ? 10 : 15);
     enrollingVoice = true;
     _enrollAppend = append;
     enrollCountdown = durSecs;
@@ -1014,6 +1219,7 @@ class PendantController extends ChangeNotifier {
           _enrollNeeded = 0;
           _enrollSamples.clear();
           enrollStatusText = '录入失败：未收到足够音频（请检查蓝牙音频流）';
+          lastEnrollOk = false;
         } else {
           _finishVoiceEnroll();
         }
@@ -1044,38 +1250,34 @@ class PendantController extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// 自动识别的语气不对时手动改（比如假声唱歌、小声叫人被认成「低落」）。
+  /// 传 'NEUTRAL' 就是去掉语气标记；传 'SINGING' 标成在唱歌（不再算语气）。
+  /// 从唱歌改回某种语气时，同时去掉唱歌/音乐标记。
+  Future<void> correctTranscriptEmotion(TranscriptLine line, String emotion) async {
+    final singing = emotion == 'SINGING';
+    final wasMusic = line.event == 'BGM' || line.event == 'Singing';
+    final newEmotion = singing ? 'NEUTRAL' : emotion;
+    final newEvent = singing ? 'Singing' : (wasMusic ? null : line.event);
+    if (line.id != null) {
+      await db.updateTranscriptEmotion(line.id!, newEmotion,
+          event: newEvent, setEvent: newEvent != line.event);
+    }
+    _patchLine(line, (old) => old.copyWith(emotion: newEmotion, event: newEvent, setEvent: true));
+    notifyListeners();
+  }
+
   Future<void> correctTranscriptSpeaker(
     TranscriptLine line, {
     required bool isMe,
     bool reinforceVoiceprint = false,
   }) async {
+    // 改成「别人」：原声是当初误认成我才存下的，删掉，只留文字
+    final dropAudio = !isMe && (line.audioPath ?? '').isNotEmpty;
+    if (dropAudio) await deleteClip(line.audioPath!);
     if (line.id != null) {
-      await db.updateTranscriptSpeaker(line.id!, me: isMe);
+      await db.updateTranscriptSpeaker(line.id!, me: isMe, clearAudio: dropAudio);
     }
-    final idx = transcripts.indexWhere(
-      (t) =>
-          (line.id != null && t.id == line.id) ||
-          (t.day == line.day && t.time == line.time && t.text == line.text),
-    );
-    if (idx >= 0) {
-      final old = transcripts[idx];
-      transcripts[idx] = TranscriptLine(
-        id: old.id,
-        day: old.day,
-        time: old.time,
-        text: old.text,
-        score: old.score,
-        me: isMe,
-        dropReason: old.dropReason,
-        wake: old.wake,
-        cont: old.cont,
-        ptt: old.ptt,
-        secs: old.secs,
-        audioPath: old.audioPath,
-        emotion: old.emotion,
-        event: old.event,
-      );
-    }
+    _patchLine(line, (old) => old.copyWith(me: isMe, clearAudio: dropAudio));
     if (isMe && reinforceVoiceprint && line.audioPath != null && line.audioPath!.isNotEmpty) {
       _speech.addVoiceSampleFromWav(line.audioPath!);
     }
@@ -1107,6 +1309,8 @@ class PendantController extends ChangeNotifier {
         break;
       case 'enroll':
         enrollingVoice = false;
+        lastEnrollOk = d['ok'] == true;
+        lastEnrollSpeechSecs = (d['speechSecs'] as num?)?.toDouble();
         if (d['ok'] == true) {
           voiceEnrolled = true;
           voiceprintMismatch = false;
@@ -1208,7 +1412,84 @@ class PendantController extends ChangeNotifier {
     final saved = await db.insertTranscript(line);
     transcripts.add(saved);
     if (transcripts.length > 300) transcripts.removeAt(0);
+    if (_trViewKey != null &&
+        transcriptVisible(saved, speaker: settings.trSpeaker, lite: settings.trLite)) {
+      trView.add(saved);
+    }
     notifyListeners();
+  }
+
+  /// 改一句（语气 / 说话人）时，内存里两份列表一起改。
+  void _patchLine(TranscriptLine line, TranscriptLine Function(TranscriptLine old) f) {
+    bool same(TranscriptLine t) =>
+        (line.id != null && t.id == line.id) ||
+        (t.day == line.day && t.time == line.time && t.text == line.text);
+    for (final list in [transcripts, trView]) {
+      final idx = list.indexWhere(same);
+      if (idx >= 0) list[idx] = f(list[idx]);
+    }
+  }
+
+  // ---------------- 转写页：按过滤条件分页 ----------------
+  /// 转写页看到的句子（旧→新）。按「全部 / 自己 / 别人 / 省流版」从库里取，
+  /// 音乐和背景声不再占「自己」那一栏的额度；滑到底能继续往前翻。
+  List<TranscriptLine> trView = [];
+  bool trViewEnd = false;
+  bool trViewLoading = false;
+  String? _trViewKey;
+  static const _trPageSize = 300;
+
+  /// 转写页每次 build 调一下：过滤条件变了就重新从库里取。
+  void ensureTranscriptView() {
+    final key = '${settings.trSpeaker}|${settings.trLite}';
+    if (key == _trViewKey) return;
+    _trViewKey = key;
+    trView = [];
+    trViewEnd = false;
+    scheduleMicrotask(() => loadOlderTranscripts(key: key));
+  }
+
+  Future<void> loadOlderTranscripts({String? key}) async {
+    key ??= _trViewKey;
+    if (key == null || trViewLoading || trViewEnd) return;
+    trViewLoading = true;
+    notifyListeners();
+    try {
+      final speaker = settings.trSpeaker, lite = settings.trLite;
+      final got = <TranscriptLine>[];
+      var before = trView.isEmpty ? null : trView.first.id;
+      var end = false;
+      // 库里先粗筛，再用和界面一样的规则细筛；不够一页就接着往前取
+      for (var round = 0; round < 6 && got.length < _trPageSize; round++) {
+        final rows = await db.loadTranscriptPage(
+          beforeId: before,
+          limit: _trPageSize,
+          speaker: speaker,
+          lite: lite,
+        );
+        got.addAll(rows.where((t) => transcriptVisible(t, speaker: speaker, lite: lite)));
+        if (rows.length < _trPageSize) {
+          end = true;
+          break;
+        }
+        before = rows.last.id;
+      }
+      if (key != _trViewKey) return;
+      final have = {for (final t in trView) t.id};
+      trView = [...got.reversed.where((t) => !have.contains(t.id)), ...trView];
+      trViewEnd = end;
+    } catch (_) {
+      // 库读不出来时退回内存里最近的那些，至少不空着
+      if (key == _trViewKey) {
+        trView = transcripts
+            .where((t) => transcriptVisible(t, speaker: settings.trSpeaker, lite: settings.trLite))
+            .toList();
+        trViewEnd = true;
+      }
+    } finally {
+      trViewLoading = false;
+      notifyListeners();
+    }
   }
 
   Future<void> _organizeCommand({
@@ -1217,6 +1498,15 @@ class PendantController extends ChangeNotifier {
     String context = '',
     String source = 'wake',
   }) async {
+    final quick = parseQuickCommand(said);
+    if (quick != null) {
+      final reply = quick == QuickCommand.undo
+          ? await undoLast()
+          : await _deleteLastSpoken();
+      _reply(reply, said: said, score: score);
+      return;
+    }
+
     heard = HeardBanner(
       time: nowHms().substring(0, 5),
       text: said,
@@ -1226,23 +1516,46 @@ class PendantController extends ChangeNotifier {
     _llmBusy = true;
     notifyListeners();
 
-    final item = await organizer.handleCommand(
+    final out = await organizer.runCommand(
       said: said,
       settings: settings,
       context: context,
       source: source,
     );
     _llmBusy = false;
+    final item = out.item;
+    String? reply;
+    switch (out.action) {
+      case 'complete':
+        _undo = (label: '完成「${item.text}」', run: () => organizer.undoTaskCompletion(item, items));
+        reply = '「${item.text}」勾掉啦。';
+      case 'archive':
+        _undo = (label: '归档「${item.text}」', run: () => organizer.setArchived(item, false));
+        reply = '「${item.text}」收进归档了。';
+      case 'delete':
+        _undo = (label: '删除「${item.text}」', run: () => db.restoreItem(item));
+        reply = '删掉了「${item.text}」。说「饼饼撤销」能找回来。';
+      case 'add':
+        _undo = (label: '新记的「${item.text}」', run: () => db.trashItem(item));
+      default:
+        _undo = null; // 合并修改：改回去要看历史，先不支持撤销
+    }
     items = await db.loadItems();
     pendingCompletions = await _loadActivePendingCompletions();
-    freshItemId = item.id;
-    activeTab = item.kind == 'pending' ? 'memo' : item.kind;
+    if (out.action == 'add' || out.action == 'merge') {
+      freshItemId = item.id;
+      activeTab = item.kind == 'pending' ? 'memo' : item.kind;
+    }
     heard = HeardBanner(
       time: nowHms().substring(0, 5),
       text: said,
       busy: false,
       score: score,
     );
+    if (reply != null) {
+      _reply(reply, said: said, score: score);
+      return;
+    }
     notifyListeners();
 
     if (item.kind != 'pending') {
@@ -1259,6 +1572,44 @@ class PendantController extends ChangeNotifier {
         body: item.text,
       );
     }
+  }
+
+  void _reply(String reply, {required String said, double? score}) {
+    commandReply = reply;
+    commandReplySeq++;
+    heard = HeardBanner(time: nowHms().substring(0, 5), text: said, score: score);
+    notifyListeners();
+    unawaited(_showNotification(id: 9001, title: '饼饼', body: reply));
+  }
+
+  /// 「删掉刚才那条」：删最近一条语音或手动记下的。
+  Future<String> _deleteLastSpoken() async {
+    final candidates = items
+        .where((i) => i.kind != 'log' || i.completes == null)
+        .where((i) => i.source != 'passive')
+        .toList();
+    RingItem? target;
+    if (freshItemId != null) {
+      for (final i in candidates) {
+        if (i.id == freshItemId) target = i;
+      }
+    }
+    target ??= candidates.isEmpty ? null : candidates.last;
+    if (target == null) return '没找到刚记的那条。';
+    await trashItem(target);
+    return '删掉了「${target.text}」。说「饼饼撤销」能找回来。';
+  }
+
+  /// 撤销上一步，返回饼饼要说的话。
+  Future<String> undoLast() async {
+    final u = _undo;
+    if (u == null) return '没有可以撤销的了。';
+    _undo = null;
+    await u.run();
+    items = await db.loadItems();
+    pendingCompletions = await _loadActivePendingCompletions();
+    notifyListeners();
+    return '撤销了：${u.label}。';
   }
 
   /// Manual quick capture right from the app (useful when testing without pendant or jotting a flash note)
@@ -1389,14 +1740,36 @@ class PendantController extends ChangeNotifier {
     await reloadAllData();
   }
 
+  /// 删除都是软删除：进回收站，30 天内能找回。
   Future<void> deleteItem(int id) async {
-    await db.deleteItem(id);
+    final idx = items.indexWhere((i) => i.id == id);
+    if (idx < 0) return;
+    await trashItem(items[idx]);
+  }
+
+  Future<void> trashItem(RingItem item) async {
+    await db.trashItem(item);
+    _undo = (label: '删除「${item.text}」', run: () => db.restoreItem(item));
+    if (freshItemId == item.id) freshItemId = null;
     items = await db.loadItems();
     notifyListeners();
   }
 
   Future<void> restoreItem(RingItem item) async {
     await db.restoreItem(item);
+    items = await db.loadItems();
+    notifyListeners();
+  }
+
+  Future<List<TrashedItem>> loadTrash() => db.loadTrash();
+
+  Future<void> purgeTrash({int? trashId}) => db.purgeTrash(trashId: trashId);
+
+  Future<void> setMemoArchived(RingItem memo, bool archived) async {
+    await organizer.setArchived(memo, archived);
+    _undo = archived
+        ? (label: '归档「${memo.text}」', run: () => organizer.setArchived(memo, false))
+        : null;
     items = await db.loadItems();
     notifyListeners();
   }
@@ -1453,7 +1826,7 @@ class PendantController extends ChangeNotifier {
 
   @override
   void dispose() {
-    for (final s in [_scanSub, _connSub, _audioSub, _buttonSub, _imuSub, _speechSub]) {
+    for (final s in [_scanSub, _connSub, _audioSub, _buttonSub, _imuSub, _speechSub, _powerSub]) {
       s?.cancel();
     }
     for (final t in [
@@ -1464,6 +1837,8 @@ class PendantController extends ChangeNotifier {
       _pendingTimer,
       _enrollTimer,
       _calibTimer,
+      _reconnectTimer,
+      _scanTimeout,
     ]) {
       t?.cancel();
     }

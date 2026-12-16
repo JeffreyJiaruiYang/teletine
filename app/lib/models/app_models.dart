@@ -37,6 +37,13 @@ String nowHms([DateTime? dt]) {
       '${d.second.toString().padLeft(2, '0')}';
 }
 
+class TrashedItem {
+  const TrashedItem({required this.trashId, required this.deletedAt, required this.item});
+  final int trashId;
+  final String deletedAt;
+  final RingItem item;
+}
+
 class RingItem {
   RingItem({
     required this.id,
@@ -225,6 +232,32 @@ class TranscriptLine {
         'event': event,
       };
 
+  TranscriptLine copyWith({
+    String? text,
+    bool? me,
+    String? audioPath,
+    bool clearAudio = false,
+    String? emotion,
+    String? event,
+    bool setEvent = false,
+  }) =>
+      TranscriptLine(
+        id: id,
+        day: day,
+        time: time,
+        text: text ?? this.text,
+        score: score,
+        me: me ?? this.me,
+        dropReason: dropReason,
+        wake: wake,
+        cont: cont,
+        ptt: ptt,
+        secs: secs,
+        audioPath: clearAudio ? null : (audioPath ?? this.audioPath),
+        emotion: emotion ?? this.emotion,
+        event: setEvent ? event : this.event,
+      );
+
   factory TranscriptLine.fromRow(Map<String, dynamic> r) => TranscriptLine(
         id: (r['id'] as num?)?.toInt(),
         day: r['day'] as String? ?? todayYmd(),
@@ -241,6 +274,18 @@ class TranscriptLine {
         emotion: r['emotion'] as String?,
         event: r['event'] as String?,
       );
+}
+
+/// 转写页的过滤：speaker 是 'all' | 'me' | 'others'；lite（省流版）去掉被丢弃的和只有语气词的。
+bool transcriptVisible(TranscriptLine t, {required String speaker, required bool lite}) {
+  if (lite) {
+    if (t.dropReason != null && t.dropReason!.isNotEmpty) return false;
+    final stripped = t.text.replaceAll(RegExp(r'[\s，。！？、,.!?…~嗯啊哦呃额哈呀吧呢嘛唉诶欸]'), '');
+    if (stripped.length < 3) return false;
+  }
+  if (speaker == 'me') return t.me && t.dropReason == null;
+  if (speaker == 'others') return !t.me && t.dropReason == null;
+  return true;
 }
 
 class PendingCompletion {

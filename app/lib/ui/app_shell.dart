@@ -444,7 +444,7 @@ class _AppShellState extends State<AppShell> {
   Widget _inbox(PaperPalette pal) {
     final items = c.items;
     final pending = items.where((i) => i.kind == 'pending').toList().reversed.toList();
-    final memos = items.where((i) => i.kind == 'memo').toList().reversed.toList();
+    final memos = items.where((i) => i.kind == 'memo' && !i.done).toList().reversed.toList();
     final tasks = items.where((i) => i.kind == 'task' && !i.doneNow()).toList()
       ..sort((a, b) => (a.when ?? '9').compareTo(b.when ?? '9'));
     final filters = [

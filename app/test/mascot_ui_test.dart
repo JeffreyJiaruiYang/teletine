@@ -142,7 +142,7 @@ void main() {
       final d = await OrganizerService(_CalendarDb()).loadDayVoice(todayYmd());
       expect(d.segments.single.lines.length, 1);
       final tags = groupVoiceTags(d.taggedLines);
-      expect(tags.singleWhere((g) => g.badge.key == 'BGM').lines.length, 2);
+      expect(tags.singleWhere((g) => g.badge.key == 'BGM').lines.length, 3); // 唱歌并入音乐
       expect(tags.singleWhere((g) => g.tone).badge.key, 'HAPPY');
       expect(tags.any((g) => g.badge.key == 'Crying'), isTrue);
       expect(groupVoiceTags([]), isEmpty);
@@ -383,9 +383,9 @@ void main() {
       await t.pump();
       await t.pump(const Duration(milliseconds: 450));
       await snap('calendar-$name');
-      expect(find.text('音乐 2'), findsOneWidget);
+      expect(find.text('音乐 / 唱歌 3'), findsOneWidget);
       if (name == 'cat') {
-        await t.tap(find.text('音乐 2'));
+        await t.tap(find.text('音乐 / 唱歌 3'));
         await t.pump();
         await snap('calendar-sound');
         expect(find.text('08:23:13'), findsOneWidget);
@@ -395,7 +395,7 @@ void main() {
         await t.tap(find.byTooltip('上一周'));
         await t.pump();
         await t.pump();
-        expect(find.text('音乐 2'), findsNothing);
+        expect(find.text('音乐 / 唱歌 3'), findsNothing);
         await t.tap(find.text('今天'));
         await t.pump();
         await t.pump();
@@ -465,6 +465,25 @@ void main() {
       final l = (i - 62).abs();
       c.waveHistory[i] = l < 16 ? (16 - l) * .007 : (i % 18) * .001;
     }
+    // 超长段落（比如视频旁白被认成我）也要能点到「其实不是我」
+    c.transcripts = [
+      ...c.transcripts,
+      TranscriptLine(day: todayYmd(), time: '20:01', text: '视频旁白${'今年国民经济总体回升向好，' * 40}', me: true),
+    ];
+    c.setTab('said');
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 400));
+    await t.tap(find.textContaining('视频旁白').last);
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 500));
+    final notMe = find.text('其实不是我（改为别人）');
+    await t.ensureVisible(notMe);
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 500));
+    expect(t.getRect(notMe).bottom, lessThanOrEqualTo(800));
+    Navigator.of(t.element(notMe)).pop();
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 500));
     c.heard = const HeardBanner(text: '录音中…', busy: true);
     c.setTab('task');
     await t.pump();
@@ -565,7 +584,9 @@ void main() {
     await t.tap(find.text('备忘'));
     await t.pump();
     await t.pump(const Duration(milliseconds: 300));
-    expect(find.text('怕忘的事，交给我吧。'), findsOneWidget);
+    // 对话搬到了主页：切标签页不打断聊天，也不再弹「聊两句」面板
+    expect(find.text('怕忘的事，交给我吧。'), findsNothing);
+    expect(find.byTooltip('静音（点一下让她出声）'), findsOneWidget);
     await t.tap(find.text('任务'));
     await t.pump();
     await t.pump(const Duration(milliseconds: 300));

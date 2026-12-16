@@ -8,6 +8,15 @@ import 'local_llm.dart';
 /// Direct port of `client/organizer.py` and `client/days.py`.
 /// Talks directly to any OpenAI-compatible API (DeepSeek / Qwen / OpenAI / LM Studio).
 /// Only sends transcribed text — raw audio NEVER leaves the phone.
+class CommandOutcome {
+  CommandOutcome(this.action, this.item, {this.log});
+
+  /// add | merge | complete | archive | delete
+  final String action;
+  final RingItem item;
+  final RingItem? log;
+}
+
 class OrganizerService {
   OrganizerService(this.db);
 
@@ -66,6 +75,23 @@ class OrganizerService {
     return tail
         .map((i) => '${_describe(i)}${isFresh(i) ? '（刚记的）' : ''}')
         .join('\n');
+  }
+
+  /// 语音命令要能指到「刚才那条」，所以再列最近记下的几条（任何类型）。
+  String _recentItems(List<RingItem> items, {int n = 8}) {
+    final pick = items
+        .where((i) => i.kind == 'task' || i.kind == 'log' || i.kind == 'memo')
+        .toList();
+    final tail = pick.length > n ? pick.sublist(pick.length - n) : pick;
+    if (tail.isEmpty) return '（无）';
+    return tail.map((i) {
+      final state = i.kind == 'memo' && i.done
+          ? '（已归档）'
+          : i.kind == 'task' && i.doneNow()
+              ? '（已完成）'
+              : '';
+      return '${_describe(i)}$state';
+    }).join('\n');
   }
 
   Future<Map<String, dynamic>> _askJson({
@@ -426,17 +452,41 @@ ${openTasks.map(_describe).join('\n')}
     String? at,
     String context = '',
     String source = 'wake',
+  }) async =>
+      (await runCommand(
+        said: said,
+        settings: settings,
+        at: at,
+        context: context,
+        source: source,
+      ))
+          .item;
+
+  /// 语音命令：新记一条，或者操作已有的一条（完成任务 / 归档备忘 / 删除）。
+  /// 删除是软删除，进回收站。
+  Future<CommandOutcome> runCommand({
+    required String said,
+    required AppSettings settings,
+    String? at,
+    String context = '',
+    String source = 'wake',
   }) async {
     final items = await db.loadItems();
     final stamp = at ?? nowStamp();
     final now = DateTime.tryParse(stamp.replaceFirst(' ', 'T')) ?? DateTime.now();
 
     if (!settings.apiConfigured) {
-      return queuePending(said, stamp);
+      return CommandOutcome('add', await queuePending(said, stamp));
     }
 
     final prompt = '''你是一个随身语音助手的整理员，帮用户自动记日记。用户对吊坠说了一句话（语音转写，可能有错别字）。
-把它整理成一条，只输出一个 JSON 对象，包含字段：kind, text, when, repeat, merge_into, completes。
+先判断这句话是新记一条，还是在操作已有的某一条。只输出一个 JSON 对象，包含字段：action, target, kind, text, when, repeat, merge_into, completes。
+- action：
+    "add"      = 新记一条（或补充、修改刚记的，见 merge_into）。拿不准就用 add
+    "complete" = 把下面某条任务标成完成，比如「银行那件事办完了」「把买牛奶勾掉」
+    "archive"  = 把下面某条备忘归档收起来，比如「Wi-Fi 密码那条备忘可以归档了」
+    "delete"   = 删掉下面某条，比如「删掉刚才那条」「把买牛奶那条删了」
+- target：action 不是 add 时，填被操作那条的整数 id；对不上任何一条就把 action 改成 add
 - kind：
     "task" = 任务：还没做、要去做的事（含有时间的安排）
     "log"  = 记录：已经做了 / 发生了的事，比如「我今天运动啦」「刚开完会」「把手套买了」
@@ -446,9 +496,13 @@ ${openTasks.map(_describe).join('\n')}
 - repeat：任务的周期："daily" 每天 / "weekdays" 工作日 / "weekly" 每周 / "monthly" 每月；一次性任务、记录、备忘都写 null
 - completes：kind="log" 时，如果这件事完成了下面某条未完成任务，填那条任务的整数 id；否则 null
 - merge_into：如果是在补充、修改、改期、纠正下面某条同类记录（尤其是「刚记的」），填它的整数 id，并在 text/when/repeat 里写合并后的完整最新内容；新的事填 null
+action 不是 add 时，kind/text 等字段照常填，但会被忽略。
 
 未完成的任务和备忘，以及最近 15 分钟刚记下的（标「刚记的」，可以被补充或改正）：
 ${_contextItems(items, stamp)}
+
+最近记下的几条（「刚才那条」通常指最后一条）：
+${_recentItems(items)}
 
 最近的对话（只用来理解前后文，不要从里面另外提取条目）：
 ${context.isEmpty ? '（无）' : context}
@@ -458,7 +512,10 @@ ${context.isEmpty ? '（无）' : context}
 
     try {
       final r = await _askJson(settings: settings, prompt: prompt);
-      return await _applyProposal(
+      final acted = await _applyAction(items: items, r: r, said: said, at: stamp, source: source);
+      if (acted != null) return acted;
+      final existed = items.map((i) => i.id).toSet();
+      final item = await _applyProposal(
         items: items,
         r: r,
         said: said,
@@ -466,9 +523,47 @@ ${context.isEmpty ? '（无）' : context}
         settings: settings,
         source: source,
       );
+      return CommandOutcome(existed.contains(item.id) ? 'merge' : 'add', item);
     } catch (_) {
-      return queuePending(said, stamp);
+      return CommandOutcome('add', await queuePending(said, stamp));
     }
+  }
+
+  Future<CommandOutcome?> _applyAction({
+    required List<RingItem> items,
+    required Map<String, dynamic> r,
+    required String said,
+    required String at,
+    required String source,
+  }) async {
+    final action = (r['action'] as String? ?? 'add').toLowerCase();
+    final id = (r['target'] as num?)?.toInt();
+    if (action == 'add' || id == null) return null;
+    final idx = items.indexWhere((i) => i.id == id);
+    if (idx < 0) return null;
+    final target = items[idx];
+    switch (action) {
+      case 'complete':
+        if (target.kind != 'task' || target.doneNow()) return null;
+        final log = await completeTask(task: target, said: said, at: at, source: source);
+        return CommandOutcome('complete', target, log: log);
+      case 'archive':
+        if (target.kind != 'memo' || target.done) return null;
+        await setArchived(target, true);
+        return CommandOutcome('archive', target);
+      case 'delete':
+        await db.trashItem(target);
+        return CommandOutcome('delete', target);
+    }
+    return null;
+  }
+
+  /// 备忘归档沿用 done 字段：归档的备忘不进主列表，也不进整理时的上下文。
+  Future<void> setArchived(RingItem memo, bool archived) async {
+    memo.done = archived;
+    memo.doneAt = archived ? nowStamp() : null;
+    memo.updated = nowStamp();
+    await db.upsertItem(memo);
   }
 
   /// Passive everyday speech digest: picks only truly worthy items (0..3).
@@ -589,7 +684,9 @@ $text
     for (final s in rawSegs) {
       final id = s.first.time;
       final cached = segCache[id] as Map?;
-      final valid = cached != null && (cached['n'] as num?)?.toInt() == s.length;
+      final valid = cached != null &&
+          (cached['n'] as num?)?.toInt() == s.length &&
+          (cached['m'] as num?)?.toInt() == _meCount(s);
       if (!valid) stale = true;
       segments.add(VoiceSegment(
         id: id,
@@ -621,6 +718,19 @@ $text
       stale: stale && segments.isNotEmpty,
     );
   }
+
+  static int _meCount(List<TranscriptLine> lines) => lines.where((r) => r.me).length;
+
+  /// 交给 AI 总结的文本：只有「我」说的话（唱歌/音乐、笑声附上标记）。
+  static String segmentPromptText(List<TranscriptLine> lines) => lines
+      .where((r) => r.me)
+      .map((r) {
+        final tags = <String>[];
+        if (r.event == 'BGM' || r.event == 'Singing') tags.add('音乐/唱歌');
+        if (r.event == 'Laughter') tags.add('笑声');
+        return '${r.time}${tags.isEmpty ? '' : ' [${tags.join('·')}]'} ${r.text.trim()}';
+      })
+      .join('\n');
 
   static int _meaningfulChars(String text) => text
       .replaceAll(RegExp(r'[\s，。！？、,.!?…~嗯啊哦呃额哈呀吧呢嘛唉诶欸]+'), '')
@@ -654,7 +764,10 @@ $text
 
     for (final s in data.segments) {
       final old = segCache[s.id] as Map?;
-      if (old != null && (old['n'] as num?)?.toInt() == s.lines.length) {
+      // 句数和「我」的句数都没变才用缓存：改过说话人后会重新总结
+      if (old != null &&
+          (old['n'] as num?)?.toInt() == s.lines.length &&
+          (old['m'] as num?)?.toInt() == _meCount(s.lines)) {
         continue;
       }
       // Hard gate: skip pure bystander / video segments without calling the LLM at all
@@ -663,26 +776,20 @@ $text
           'title': '零碎对话',
           'summary': '',
           'n': s.lines.length,
+          'm': _meCount(s.lines),
         };
         cache['segments'] = segCache;
         await db.saveDayCache(day, cache);
         continue;
       }
 
-      // Focus primarily on wearer's lines; keep short [别人] lines only as minimal dialogue context
-      var text = s.lines.map((r) {
-        final tags = <String>[r.me ? '我' : '别人'];
-        if (r.event == 'BGM' || r.event == 'Singing') tags.add('音乐/BGM');
-        if (r.event == 'Laughter') tags.add('笑声');
-        final raw = r.text.trim();
-        // Truncate overly long non-wearer monologue (often background video/podcast bleed)
-        final clipped = (!r.me && raw.length > 48) ? '${raw.substring(0, 48)}…' : raw;
-        return '${r.time} [${tags.join('·')}] $clipped';
-      }).join('\n');
+      // 只把「我」说的话交给 AI。以前会附上别人的话当上下文，
+      // 结果小模型常把视频、旁人讲的内容写进总结。
+      var text = segmentPromptText(s.lines);
       if (text.length > 5000) text = text.substring(text.length - 5000);
-      final segPrompt = '''只根据下面「[我]」说的话做客观提炼（「[别人]」仅作对话上下文，不要把别人说的话算作用户做的事）。
+      final segPrompt = '''下面是用户本人在一段时间里说的话。只根据这些话做客观提炼，不要猜测周围在播放或别人在说什么。
 只输出 JSON：{"title": "不超过12字的事实标题", "summary": "一句简短事实概括"}。
-如果「[我]」没有实质信息，title 和 summary 都输出空字符串 ""，不要猜测或编造。
+如果这些话没有实质信息，title 和 summary 都输出空字符串 ""，不要猜测或编造。
 /no_think
 
 $text''';
@@ -693,6 +800,7 @@ $text''';
         'title': title.isEmpty ? '零碎对话' : title,
         'summary': title.isEmpty ? '' : summary,
         'n': s.lines.length,
+        'm': _meCount(s.lines),
       };
       cache['segments'] = segCache;
       await db.saveDayCache(day, cache);
