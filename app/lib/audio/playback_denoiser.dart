@@ -11,6 +11,16 @@ const String kGtcrnAssetPath = 'assets/models/gtcrn_simple.onnx';
 const String kGtcrnFileName = 'gtcrn_simple.onnx';
 const int kPlaybackSampleRate = 16000;
 
+/// 删掉一句的原声和旁边的降噪副本（比如改标为「别人」时：只留自己的声音）。
+Future<void> deleteClip(String rawWavPath) async {
+  for (final path in {rawWavPath, cleanWavPathFor(rawWavPath)}) {
+    try {
+      final f = File(path);
+      if (await f.exists()) await f.delete();
+    } catch (_) {}
+  }
+}
+
 /// Companion denoised WAV path right beside the preserved raw WAV.
 String cleanWavPathFor(String rawWavPath) {
   if (rawWavPath.endsWith('.clean.wav')) return rawWavPath;
@@ -104,7 +114,7 @@ Float32List normalizePlaybackAudio(Float32List samples, {double target = 0.72, d
 }
 
 /// Reads 16-bit mono PCM samples from a standard WAV file into float32 [-1, 1].
-(Float32List, int)? _readPcm16Wav(Uint8List bytes) {
+(Float32List, int)? readPcm16Wav(Uint8List bytes) {
   if (bytes.length < 44) return null;
   final bd = ByteData.sublistView(bytes);
   // Locate 'fmt ' and 'data' chunks cleanly
@@ -150,7 +160,7 @@ Future<String> ensureCleanPlaybackWav(String rawWavPath, String? gtcrnModelPath)
   try {
     final ok = await Isolate.run<bool>(() {
       final rawBytes = File(rawWavPath).readAsBytesSync();
-      final parsed = _readPcm16Wav(rawBytes);
+      final parsed = readPcm16Wav(rawBytes);
       if (parsed == null) return false;
       final (samples, sr) = parsed;
       if (samples.isEmpty) return false;

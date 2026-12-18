@@ -22,16 +22,9 @@ const Map<String, BlobBadge> kEventBlobs = {
     asset: 'assets/blobmoji/emoji_u1f602.svg',
     label: '笑声',
   ),
-  'Singing': BlobBadge(
-    key: 'Singing',
-    asset: 'assets/blobmoji/emoji_u1f3a4.svg',
-    label: '唱歌',
-  ),
-  'BGM': BlobBadge(
-    key: 'BGM',
-    asset: 'assets/blobmoji/emoji_u1f3b5.svg',
-    label: '音乐',
-  ),
+  // 唱歌和放音乐模型分不太清（假声唱歌常常认不出来），合成一类
+  'Singing': kMusicBlob,
+  'BGM': kMusicBlob,
   'Cat': BlobBadge(
     key: 'Cat',
     asset: 'assets/blobmoji/emoji_u1f431.svg',
@@ -59,6 +52,22 @@ const Map<String, BlobBadge> kEventBlobs = {
     label: '打喷嚏',
   ),
 };
+
+const kMusicBlob = BlobBadge(
+  key: 'BGM',
+  asset: 'assets/blobmoji/emoji_u1f3b5.svg',
+  label: '音乐 / 唱歌',
+);
+
+/// 唱歌、放音乐时模型猜的语气没有意义（假声常被认成「低落」），不算语气。
+bool _musical(TranscriptLine t) => t.event == 'BGM' || t.event == 'Singing';
+
+/// 只给自己说的话标语气；别人的话、唱歌/音乐不标。
+BlobBadge? toneBlobForLine(TranscriptLine t) {
+  if (!t.me || _musical(t) || (t.dropReason ?? '').isNotEmpty) return null;
+  final tone = kEmotionBlobs[t.emotion];
+  return tone == null || tone.key == 'NEUTRAL' ? null : tone;
+}
 
 const Map<String, BlobBadge> kEmotionBlobs = {
   'HAPPY': BlobBadge(
@@ -96,11 +105,7 @@ BlobBadge? primaryBlobForLine(TranscriptLine t) {
   if (ev != null && kEventBlobs.containsKey(ev)) {
     return kEventBlobs[ev];
   }
-  final emo = t.emotion;
-  if (emo != null && emo != 'NEUTRAL' && kEmotionBlobs.containsKey(emo)) {
-    return kEmotionBlobs[emo];
-  }
-  return null;
+  return toneBlobForLine(t);
 }
 
 /// Group sound events separately from inferred tone. A line may have both.
@@ -117,13 +122,8 @@ List<VoiceTagGroup> groupVoiceTags(Iterable<TranscriptLine> lines) {
     if (line.dropReason == '幻听') continue;
     final sound = kEventBlobs[line.event];
     if (sound != null) (sounds[sound] ??= []).add(line);
-    final tone = kEmotionBlobs[line.emotion];
-    if (tone != null &&
-        tone.key != 'NEUTRAL' &&
-        line.me &&
-        (line.dropReason ?? '').isEmpty) {
-      (tones[tone] ??= []).add(line);
-    }
+    final tone = toneBlobForLine(line);
+    if (tone != null) (tones[tone] ??= []).add(line);
   }
   List<VoiceTagGroup> sorted(
     Map<BlobBadge, List<TranscriptLine>> map,
@@ -148,6 +148,52 @@ class BlobmojiIcon extends StatelessWidget {
     return Tooltip(
       message: badge.label,
       child: SvgPicture.asset(badge.asset, width: size, height: size),
+    );
+  }
+}
+
+const kSingingChoice = 'SINGING';
+
+/// 改语气用的一排选项。「平静」= 不标语气，界面上就不再显示表情。
+class ToneChoices extends StatelessWidget {
+  const ToneChoices({
+    super.key,
+    required this.current,
+    required this.onPick,
+    this.singing = false,
+    this.allowSinging = true,
+  });
+
+  final String? current;
+  /// 返回情绪 key，或者 [kSingingChoice]
+  final ValueChanged<String> onPick;
+  final bool singing;
+  final bool allowSinging;
+
+  @override
+  Widget build(BuildContext context) {
+    final now = (current == null || !kEmotionBlobs.containsKey(current)) ? 'NEUTRAL' : current!;
+    return Wrap(
+      spacing: 6,
+      runSpacing: 6,
+      children: [
+        for (final key in const ['NEUTRAL', 'HAPPY', 'SAD', 'ANGRY', 'SURPRISED'])
+          ChoiceChip(
+            avatar: BlobmojiIcon(kEmotionBlobs[key]!, size: 18),
+            label: Text(key == 'NEUTRAL' ? '平静（不标）' : kEmotionBlobs[key]!.label),
+            selected: !singing && key == now,
+            showCheckmark: false,
+            onSelected: !singing && key == now ? null : (_) => onPick(key),
+          ),
+        if (allowSinging)
+          ChoiceChip(
+            avatar: BlobmojiIcon(kMusicBlob, size: 18),
+            label: const Text('其实在唱歌'),
+            selected: singing,
+            showCheckmark: false,
+            onSelected: singing ? null : (_) => onPick(kSingingChoice),
+          ),
+      ],
     );
   }
 }

@@ -219,7 +219,7 @@ class _AppShellState extends State<AppShell> {
           Padding(
             padding: const EdgeInsets.symmetric(vertical: 40),
             child: Text(
-              '今天还没有东西。\n试着对吊坠说「欧米欧米，提醒我……」',
+              '今天还没有东西。\n试着对吊坠说「${c.settings.primaryWakeWord}，提醒我……」',
               textAlign: TextAlign.center,
               style: pal.serifStyle(size: 14.5, color: pal.muted, height: 1.8),
             ),
@@ -444,7 +444,7 @@ class _AppShellState extends State<AppShell> {
   Widget _inbox(PaperPalette pal) {
     final items = c.items;
     final pending = items.where((i) => i.kind == 'pending').toList().reversed.toList();
-    final memos = items.where((i) => i.kind == 'memo').toList().reversed.toList();
+    final memos = items.where((i) => i.kind == 'memo' && !i.done).toList().reversed.toList();
     final tasks = items.where((i) => i.kind == 'task' && !i.doneNow()).toList()
       ..sort((a, b) => (a.when ?? '9').compareTo(b.when ?? '9'));
     final filters = [

@@ -1,14 +1,22 @@
-import 'package:flutter/services.dart';
 import 'dart:convert';
 
-import 'package:http/http.dart' as http;
 
 import '../models/app_models.dart';
 import '../storage/local_db.dart';
+import 'local_llm.dart';
 
 /// Direct port of `client/organizer.py` and `client/days.py`.
 /// Talks directly to any OpenAI-compatible API (DeepSeek / Qwen / OpenAI / LM Studio).
 /// Only sends transcribed text — raw audio NEVER leaves the phone.
+class CommandOutcome {
+  CommandOutcome(this.action, this.item, {this.log});
+
+  /// add | merge | complete | archive | delete
+  final String action;
+  final RingItem item;
+  final RingItem? log;
+}
+
 class OrganizerService {
   OrganizerService(this.db);
 
@@ -69,63 +77,46 @@ class OrganizerService {
         .join('\n');
   }
 
+  /// 语音命令要能指到「刚才那条」，所以再列最近记下的几条（任何类型）。
+  String _recentItems(List<RingItem> items, {int n = 8}) {
+    final pick = items
+        .where((i) => i.kind == 'task' || i.kind == 'log' || i.kind == 'memo')
+        .toList();
+    final tail = pick.length > n ? pick.sublist(pick.length - n) : pick;
+    if (tail.isEmpty) return '（无）';
+    return tail.map((i) {
+      final state = i.kind == 'memo' && i.done
+          ? '（已归档）'
+          : i.kind == 'task' && i.doneNow()
+              ? '（已完成）'
+              : '';
+      return '${_describe(i)}$state';
+    }).join('\n');
+  }
+
   Future<Map<String, dynamic>> _askJson({
     required AppSettings settings,
     required String prompt,
     double temperature = 0.2,
   }) async {
-    if (!settings.apiConfigured) {
+    final llm = llmFor(settings);
+    if (llm == null) {
       throw Exception('未配置大模型 API');
     }
-    if (settings.isAiCore) {
-      // 实验：安卓 AI Core（端侧 Gemini Nano），见 MainActivity.kt
-      const ch = MethodChannel('teletine/aicore');
-      final st = await ch.invokeMethod<String>('ensure');
-      if (st != 'available') throw Exception('AI Core 不可用：$st');
-      final out = await ch.invokeMethod<String>('generate', {'prompt': prompt, 'temperature': temperature}) ?? '';
-      final a = out.indexOf('{'), b = out.lastIndexOf('}');
-      if (a < 0 || b <= a) throw Exception('AI Core 未返回有效 JSON');
-      return Map<String, dynamic>.from(jsonDecode(out.substring(a, b + 1)) as Map);
+    if (llm.onDevice) {
+      final st = await llm.ensure();
+      if (st != 'available') throw Exception('${llm.label} 不可用：$st');
     }
-    final base = settings.apiBaseUrl.trim().replaceAll(RegExp(r'/+$'), '');
-    final uri = Uri.parse('$base/chat/completions');
-    final headers = <String, String>{
-      'Content-Type': 'application/json',
-      if (settings.apiKey.trim().isNotEmpty)
-        'Authorization': 'Bearer ${settings.apiKey.trim()}',
-    };
-    Future<http.Response> sendReq(bool withJsonFormat) {
-      final payload = <String, dynamic>{
-        'model': settings.apiModel.trim(),
-        'temperature': temperature,
-        if (withJsonFormat) 'response_format': {'type': 'json_object'},
-        'messages': [
-          {'role': 'user', 'content': prompt},
-        ],
-      };
-      return http
-          .post(uri, headers: headers, body: jsonEncode(payload))
-          .timeout(const Duration(seconds: 120));
-    }
-
-    var resp = await sendReq(true);
-    // LM Studio / some local OpenAI servers reject response_format=json_object with HTTP 400
-    if (resp.statusCode == 400) {
-      resp = await sendReq(false);
-    }
-    if (resp.statusCode < 200 || resp.statusCode >= 300) {
-      throw Exception('HTTP ${resp.statusCode}: ${utf8.decode(resp.bodyBytes)}');
-    }
-    final data = jsonDecode(utf8.decode(resp.bodyBytes)) as Map<String, dynamic>;
-    var content =
-        ((data['choices'] as List).first as Map)['message']['content'] as String;
-    content = content
-        .replaceAll(RegExp(r'<think>[\s\S]*?</think>', multiLine: true), '')
-        .trim();
+    final content = await llm.generate(
+      prompt,
+      temperature: temperature,
+      json: true,
+      timeout: const Duration(minutes: 3),
+    );
     final start = content.indexOf('{');
     final end = content.lastIndexOf('}');
     if (start < 0 || end <= start) {
-      throw Exception('模型未返回有效 JSON');
+      throw Exception('${llm.label} 未返回有效 JSON');
     }
     return Map<String, dynamic>.from(
       jsonDecode(content.substring(start, end + 1)) as Map,
@@ -133,45 +124,36 @@ class OrganizerService {
   }
 
   Future<bool> testConnection(AppSettings settings) async {
-    if (!settings.apiConfigured) return false;
-    if (settings.isAiCore) {
-      try {
-        return await const MethodChannel('teletine/aicore').invokeMethod<String>('ensure') == 'available';
-      } catch (_) {
-        return false;
-      }
-    }
+    final llm = llmFor(settings);
+    if (llm == null) return false;
     try {
-      final base = settings.apiBaseUrl.trim().replaceAll(RegExp(r'/+$'), '');
-      final headers = <String, String>{
-        if (settings.apiKey.trim().isNotEmpty)
-          'Authorization': 'Bearer ${settings.apiKey.trim()}',
-      };
-      final r = await http
-          .get(Uri.parse('$base/models'), headers: headers)
-          .timeout(const Duration(seconds: 8));
-      return r.statusCode >= 200 && r.statusCode < 300;
+      return await llm.ensure() == 'available';
     } catch (_) {
       return false;
     }
   }
 
-  Future<int?> _matchTask(
+  Future<({int id, bool high})?> _matchTask(
     String logText,
+    String said,
     List<RingItem> items,
     AppSettings settings,
   ) async {
     final openTasks =
         items.where((i) => i.kind == 'task' && !i.doneNow()).toList();
     if (openTasks.isEmpty) return null;
-    final prompt = '''用户刚记录了一件已经做完的事：「$logText」
-下面是还没完成的任务。这件事是不是完成了其中某一条？（说法可以不同，比如「手套买好了」完成了「买手套」）
+    final prompt = '''用户刚才说了：「$said」（整理为：「$logText」）。
+下面是尚未完成的任务列表：
 ${openTasks.map(_describe).join('\n')}
-只输出 JSON：{"id": 任务整数id或null}。/no_think''';
+这句话是否明确表示已经完成了其中某一条任务？不确定就返回 null。
+只输出 JSON：{"id": 任务整数id或null, "confidence": "high"或"low"}。/no_think''';
     try {
       final r = await _askJson(settings: settings, prompt: prompt, temperature: 0.1);
       final id = (r['id'] as num?)?.toInt();
-      if (id != null && openTasks.any((t) => t.id == id)) return id;
+      if (id != null && openTasks.any((t) => t.id == id)) {
+        final conf = (r['confidence'] as String? ?? 'low').toLowerCase();
+        return (id: id, high: conf == 'high');
+      }
     } catch (_) {}
     return null;
   }
@@ -228,19 +210,28 @@ ${openTasks.map(_describe).join('\n')}
 
     if (kind == 'log') {
       var compId = (r['completes'] as num?)?.toInt();
-      compId ??= await _matchTask(text, items, settings);
+      var highConf = compId != null;
+      if (compId == null) {
+        final m = await _matchTask(text, said, items, settings);
+        if (m != null) {
+          compId = m.id;
+          highConf = m.high;
+        }
+      }
       RingItem? task;
       if (compId != null) {
-        final ti = items.indexWhere((i) => i.id == compId && i.kind == 'task');
+        final ti = items.indexWhere((i) => i.id == compId && i.kind == 'task' && !i.doneNow());
         if (ti >= 0) task = items[ti];
       }
-      if (task != null) {
+      // Tiered autonomy: strong external model with high confidence auto-completes;
+      // small on-device AI Core (2B) or low-confidence match saves a normal log + pending confirmation!
+      if (task != null && llmFor(settings)?.tier == LlmTier.strong && highConf) {
         return completeTask(
           task: task,
           logText: text,
           said: said,
           at: at,
-          source: source,
+          source: 'ai_auto',
         );
       }
       final log = RingItem(
@@ -253,6 +244,20 @@ ${openTasks.map(_describe).join('\n')}
       );
       await db.upsertItem(log);
       items.add(log);
+      if (task != null) {
+        final pending = await db.loadPendingCompletions();
+        pending.removeWhere((p) => p.taskId == task!.id);
+        pending.add(PendingCompletion(
+          id: '${task.id}_${log.id}_${DateTime.now().millisecondsSinceEpoch}',
+          taskId: task.id,
+          logId: log.id,
+          said: said,
+          logText: text,
+          at: at,
+          createdAtMs: DateTime.now().millisecondsSinceEpoch,
+        ));
+        await db.savePendingCompletions(pending);
+      }
       return log;
     }
 
@@ -326,6 +331,66 @@ ${openTasks.map(_describe).join('\n')}
     }
   }
 
+  /// Confirm an AI completion suggestion: marks task done at the ORIGINAL utterance timestamp/day
+  /// and links the existing log to the task without losing the user's spoken words.
+  Future<void> confirmPendingCompletion(
+    PendingCompletion p,
+    List<RingItem> allItems,
+  ) async {
+    final taskIdx = allItems.indexWhere((i) => i.id == p.taskId && i.kind == 'task');
+    if (taskIdx >= 0) {
+      final task = allItems[taskIdx];
+      final day = p.day;
+      if (task.repeat != null && task.repeat!.isNotEmpty) {
+        if (!task.doneDates.contains(day)) task.doneDates.add(day);
+      } else {
+        task.done = true;
+        task.doneAt = p.at;
+      }
+      await db.upsertItem(task);
+    }
+    final logIdx = allItems.indexWhere((i) => i.id == p.logId && i.kind == 'log');
+    if (logIdx >= 0) {
+      final log = allItems[logIdx];
+      log.completes = p.taskId;
+      await db.upsertItem(log);
+    }
+    await dismissPendingCompletion(p.id);
+  }
+
+  Future<void> dismissPendingCompletion(String id) async {
+    final list = await db.loadPendingCompletions();
+    list.removeWhere((e) => e.id == id);
+    await db.savePendingCompletions(list);
+  }
+
+  /// Lossless undo: restores a completed task back to open AND unlinks any associated
+  /// completion log back into a regular log (preserving user edits and spoken words).
+  Future<void> undoTaskCompletion(
+    RingItem task,
+    List<RingItem> allItems,
+  ) async {
+    if (task.repeat != null && task.repeat!.isNotEmpty) {
+      for (final d in task.periodDates()) {
+        task.doneDates.remove(d);
+      }
+    } else {
+      task.done = false;
+      task.doneAt = null;
+    }
+    await db.upsertItem(task);
+    for (final i in allItems) {
+      if (i.kind == 'log' && i.completes == task.id) {
+        if (i.said.isEmpty && i.source == 'manual') {
+          await db.deleteItem(i.id);
+        } else {
+          i.completes = null;
+          await db.upsertItem(i);
+        }
+      }
+    }
+  }
+
   Future<void> editItem(
     RingItem item, {
     required String text,
@@ -387,17 +452,41 @@ ${openTasks.map(_describe).join('\n')}
     String? at,
     String context = '',
     String source = 'wake',
+  }) async =>
+      (await runCommand(
+        said: said,
+        settings: settings,
+        at: at,
+        context: context,
+        source: source,
+      ))
+          .item;
+
+  /// 语音命令：新记一条，或者操作已有的一条（完成任务 / 归档备忘 / 删除）。
+  /// 删除是软删除，进回收站。
+  Future<CommandOutcome> runCommand({
+    required String said,
+    required AppSettings settings,
+    String? at,
+    String context = '',
+    String source = 'wake',
   }) async {
     final items = await db.loadItems();
     final stamp = at ?? nowStamp();
     final now = DateTime.tryParse(stamp.replaceFirst(' ', 'T')) ?? DateTime.now();
 
     if (!settings.apiConfigured) {
-      return queuePending(said, stamp);
+      return CommandOutcome('add', await queuePending(said, stamp));
     }
 
     final prompt = '''你是一个随身语音助手的整理员，帮用户自动记日记。用户对吊坠说了一句话（语音转写，可能有错别字）。
-把它整理成一条，只输出一个 JSON 对象，包含字段：kind, text, when, repeat, merge_into, completes。
+先判断这句话是新记一条，还是在操作已有的某一条。只输出一个 JSON 对象，包含字段：action, target, kind, text, when, repeat, merge_into, completes。
+- action：
+    "add"      = 新记一条（或补充、修改刚记的，见 merge_into）。拿不准就用 add
+    "complete" = 把下面某条任务标成完成，比如「银行那件事办完了」「把买牛奶勾掉」
+    "archive"  = 把下面某条备忘归档收起来，比如「Wi-Fi 密码那条备忘可以归档了」
+    "delete"   = 删掉下面某条，比如「删掉刚才那条」「把买牛奶那条删了」
+- target：action 不是 add 时，填被操作那条的整数 id；对不上任何一条就把 action 改成 add
 - kind：
     "task" = 任务：还没做、要去做的事（含有时间的安排）
     "log"  = 记录：已经做了 / 发生了的事，比如「我今天运动啦」「刚开完会」「把手套买了」
@@ -407,9 +496,13 @@ ${openTasks.map(_describe).join('\n')}
 - repeat：任务的周期："daily" 每天 / "weekdays" 工作日 / "weekly" 每周 / "monthly" 每月；一次性任务、记录、备忘都写 null
 - completes：kind="log" 时，如果这件事完成了下面某条未完成任务，填那条任务的整数 id；否则 null
 - merge_into：如果是在补充、修改、改期、纠正下面某条同类记录（尤其是「刚记的」），填它的整数 id，并在 text/when/repeat 里写合并后的完整最新内容；新的事填 null
+action 不是 add 时，kind/text 等字段照常填，但会被忽略。
 
 未完成的任务和备忘，以及最近 15 分钟刚记下的（标「刚记的」，可以被补充或改正）：
 ${_contextItems(items, stamp)}
+
+最近记下的几条（「刚才那条」通常指最后一条）：
+${_recentItems(items)}
 
 最近的对话（只用来理解前后文，不要从里面另外提取条目）：
 ${context.isEmpty ? '（无）' : context}
@@ -419,7 +512,10 @@ ${context.isEmpty ? '（无）' : context}
 
     try {
       final r = await _askJson(settings: settings, prompt: prompt);
-      return await _applyProposal(
+      final acted = await _applyAction(items: items, r: r, said: said, at: stamp, source: source);
+      if (acted != null) return acted;
+      final existed = items.map((i) => i.id).toSet();
+      final item = await _applyProposal(
         items: items,
         r: r,
         said: said,
@@ -427,9 +523,47 @@ ${context.isEmpty ? '（无）' : context}
         settings: settings,
         source: source,
       );
+      return CommandOutcome(existed.contains(item.id) ? 'merge' : 'add', item);
     } catch (_) {
-      return queuePending(said, stamp);
+      return CommandOutcome('add', await queuePending(said, stamp));
     }
+  }
+
+  Future<CommandOutcome?> _applyAction({
+    required List<RingItem> items,
+    required Map<String, dynamic> r,
+    required String said,
+    required String at,
+    required String source,
+  }) async {
+    final action = (r['action'] as String? ?? 'add').toLowerCase();
+    final id = (r['target'] as num?)?.toInt();
+    if (action == 'add' || id == null) return null;
+    final idx = items.indexWhere((i) => i.id == id);
+    if (idx < 0) return null;
+    final target = items[idx];
+    switch (action) {
+      case 'complete':
+        if (target.kind != 'task' || target.doneNow()) return null;
+        final log = await completeTask(task: target, said: said, at: at, source: source);
+        return CommandOutcome('complete', target, log: log);
+      case 'archive':
+        if (target.kind != 'memo' || target.done) return null;
+        await setArchived(target, true);
+        return CommandOutcome('archive', target);
+      case 'delete':
+        await db.trashItem(target);
+        return CommandOutcome('delete', target);
+    }
+    return null;
+  }
+
+  /// 备忘归档沿用 done 字段：归档的备忘不进主列表，也不进整理时的上下文。
+  Future<void> setArchived(RingItem memo, bool archived) async {
+    memo.done = archived;
+    memo.doneAt = archived ? nowStamp() : null;
+    memo.updated = nowStamp();
+    await db.upsertItem(memo);
   }
 
   /// Passive everyday speech digest: picks only truly worthy items (0..3).
@@ -550,7 +684,9 @@ $text
     for (final s in rawSegs) {
       final id = s.first.time;
       final cached = segCache[id] as Map?;
-      final valid = cached != null && (cached['n'] as num?)?.toInt() == s.length;
+      final valid = cached != null &&
+          (cached['n'] as num?)?.toInt() == s.length &&
+          (cached['m'] as num?)?.toInt() == _meCount(s);
       if (!valid) stale = true;
       segments.add(VoiceSegment(
         id: id,
@@ -583,6 +719,43 @@ $text
     );
   }
 
+  static int _meCount(List<TranscriptLine> lines) => lines.where((r) => r.me).length;
+
+  /// 交给 AI 总结的文本：只有「我」说的话（唱歌/音乐、笑声附上标记）。
+  static String segmentPromptText(List<TranscriptLine> lines) => lines
+      .where((r) => r.me)
+      .map((r) {
+        final tags = <String>[];
+        if (r.event == 'BGM' || r.event == 'Singing') tags.add('音乐/唱歌');
+        if (r.event == 'Laughter') tags.add('笑声');
+        return '${r.time}${tags.isEmpty ? '' : ' [${tags.join('·')}]'} ${r.text.trim()}';
+      })
+      .join('\n');
+
+  static int _meaningfulChars(String text) => text
+      .replaceAll(RegExp(r'[\s，。！？、,.!?…~嗯啊哦呃额哈呀吧呢嘛唉诶欸]+'), '')
+      .length;
+
+  /// Filters out pure video / podcast / bystander segments where the wearer didn't really participate.
+  static bool _hasWearerParticipation(List<TranscriptLine> lines) {
+    var meChars = 0;
+    var otherChars = 0;
+    var meTurns = 0;
+    for (final r in lines) {
+      final n = _meaningfulChars(r.text);
+      if (r.me) {
+        meChars += n;
+        if (n >= 2) meTurns++;
+      } else {
+        otherChars += n;
+      }
+    }
+    if (meTurns == 0 || meChars < 4) return false;
+    // Watching a video or overhearing a conversation while only uttering 1 short filler ("哈哈"/"真的吗")
+    if (meChars < 10 && otherChars > meChars * 3) return false;
+    return true;
+  }
+
   Future<DayVoiceData> summarizeDay(String day, AppSettings settings) async {
     final data = await loadDayVoice(day);
     final cache = await db.loadDayCache(day);
@@ -591,29 +764,43 @@ $text
 
     for (final s in data.segments) {
       final old = segCache[s.id] as Map?;
-      if (old != null && (old['n'] as num?)?.toInt() == s.lines.length) {
+      // 句数和「我」的句数都没变才用缓存：改过说话人后会重新总结
+      if (old != null &&
+          (old['n'] as num?)?.toInt() == s.lines.length &&
+          (old['m'] as num?)?.toInt() == _meCount(s.lines)) {
         continue;
       }
-      var text = s.lines.map((r) {
-        final tags = <String>[];
-        if (!r.me) tags.add('别人');
-        if (r.event == 'BGM' || r.event == 'Singing') tags.add('音乐/BGM');
-        if (r.event == 'Laughter') tags.add('笑声');
-        final prefix = tags.isEmpty ? '' : '[${tags.join('·')}] ';
-        return '${r.time} $prefix${r.text}';
-      }).join('\n');
-      if (text.length > 6000) text = text.substring(text.length - 6000);
-      final segPrompt = '''下面是一段语音转写（带时间，可能有错别字；「[别人]」开头的是别人说的，「[音乐/BGM]」是背景歌曲或视频声）。
-只输出 JSON：{"title": "不超过14个字的标题，概括在聊什么/做什么", "summary": "一句干脆的结论或要点，不要流水账"}。
-内容太零碎、纯背景音乐/视频声、或只是测试没有信息的，title 写「零碎对话」，summary 写空字符串。
+      // Hard gate: skip pure bystander / video segments without calling the LLM at all
+      if (!_hasWearerParticipation(s.lines)) {
+        segCache[s.id] = {
+          'title': '零碎对话',
+          'summary': '',
+          'n': s.lines.length,
+          'm': _meCount(s.lines),
+        };
+        cache['segments'] = segCache;
+        await db.saveDayCache(day, cache);
+        continue;
+      }
+
+      // 只把「我」说的话交给 AI。以前会附上别人的话当上下文，
+      // 结果小模型常把视频、旁人讲的内容写进总结。
+      var text = segmentPromptText(s.lines);
+      if (text.length > 5000) text = text.substring(text.length - 5000);
+      final segPrompt = '''下面是用户本人在一段时间里说的话。只根据这些话做客观提炼，不要猜测周围在播放或别人在说什么。
+只输出 JSON：{"title": "不超过12字的事实标题", "summary": "一句简短事实概括"}。
+如果这些话没有实质信息，title 和 summary 都输出空字符串 ""，不要猜测或编造。
 /no_think
 
 $text''';
-      final r = await _askJson(settings: settings, prompt: segPrompt, temperature: 0.2);
+      final r = await _askJson(settings: settings, prompt: segPrompt, temperature: 0.15);
+      final title = (r['title'] as String? ?? '').trim();
+      final summary = (r['summary'] as String? ?? '').trim();
       segCache[s.id] = {
-        'title': (r['title'] as String? ?? '零碎对话').trim(),
-        'summary': (r['summary'] as String? ?? '').trim(),
+        'title': title.isEmpty ? '零碎对话' : title,
+        'summary': title.isEmpty ? '' : summary,
         'n': s.lines.length,
+        'm': _meCount(s.lines),
       };
       cache['segments'] = segCache;
       await db.saveDayCache(day, cache);
@@ -629,7 +816,7 @@ $text''';
         .map((s) {
           final c = segCache[s.id] as Map?;
           final title = (c?['title'] as String? ?? '').trim();
-          if (title == '零碎对话') return '';
+          if (title.isEmpty || title == '零碎对话') return '';
           final summary = (c?['summary'] as String? ?? '').trim();
           return '${s.start}–${s.end} $title${summary.isEmpty ? '' : '：$summary'}';
         })
@@ -637,26 +824,33 @@ $text''';
         .join('\n');
     final itemTxt = dayItems.map((i) => '- ${i.text}').join('\n');
 
-    final dayPrompt = '''你是用户的私人编辑，帮用户把 $day 这一天提炼成一张「3 秒扫完」的极简今日卡（不要写流水账作文）。
+    if (segTxt.isEmpty && itemTxt.isEmpty) {
+      cache['today'] = {
+        'headline': '',
+        'highlights': const <String>[],
+        'note': '',
+        'text': '',
+        'at': nowStamp(),
+      };
+      await db.saveDayCache(day, cache);
+      return loadDayVoice(day);
+    }
+
+    final dayPrompt = '''只根据下面给出的事实记录，客观压缩成 $day 的简短记录。没有提到的事绝不补充、不猜测、不延展。
 只输出一个 JSON 对象：
 {
-  "headline": "不超过14个字的一句话主题，点出今天最核心的一件事；若没什么特别的事就写「平静的一天」",
-  "highlights": ["最多3条真正有价值的要点，每条不超过24字：只留成果、决定、关键对话或重要想法，宁缺毋滥，没有就返回 []"],
-  "note": "可选的一句简短结语（不超过30字，平实克制，不要鸡汤；没有就写空字符串）"
+  "headline": "不超过12字的简短标题，概括下面最主要的事；没有实质内容写空字符串",
+  "highlights": ["最多3条事实要点，每条不超过20字，每条必须直接来自下面的记录；没有就返回 []"]
 }
-规则：
-- 严格去水：绝不凑字数、不复述「今天测试了设备、聊了聊天」这类空话
-- 视频、歌曲、新闻、歌词内容不是用户经历，一律忽略
-- 不评价情绪、不猜测言外之意、不编造未提到的事
 /no_think
 
-有效对话摘要：
+对话要点：
 ${segTxt.isEmpty ? '（无）' : segTxt}
 
-完成的任务和记录：
+任务与记录：
 ${itemTxt.isEmpty ? '（无）' : itemTxt}''';
 
-    final r = await _askJson(settings: settings, prompt: dayPrompt, temperature: 0.25);
+    final r = await _askJson(settings: settings, prompt: dayPrompt, temperature: 0.15);
     final headline = (r['headline'] as String? ?? '').trim();
     final highlights = (r['highlights'] is List)
         ? (r['highlights'] as List)
@@ -665,20 +859,15 @@ ${itemTxt.isEmpty ? '（无）' : itemTxt}''';
             .take(3)
             .toList()
         : <String>[];
-    final note = (r['note'] as String? ?? '').trim();
-    final fallbackText = (r['diary'] as String? ?? '').trim();
-    final flatText = fallbackText.isNotEmpty
-        ? fallbackText
-        : [
-            if (headline.isNotEmpty) headline,
-            ...highlights.map((h) => '· $h'),
-            if (note.isNotEmpty) note,
-          ].join('\n');
+    final flatText = [
+      if (headline.isNotEmpty) headline,
+      ...highlights.map((h) => '· $h'),
+    ].join('\n');
 
     cache['today'] = {
       'headline': headline,
       'highlights': highlights,
-      'note': note,
+      'note': '',
       'text': flatText,
       'at': nowStamp(),
     };
@@ -686,22 +875,39 @@ ${itemTxt.isEmpty ? '（无）' : itemTxt}''';
     return loadDayVoice(day);
   }
 
-  // ---------------- Interactive AI Review (AI Core + OpenAI-compatible API) ----------------
-  Future<String> aiCoreStatus() async {
-    try {
-      return await const MethodChannel('teletine/aicore')
-              .invokeMethod<String>('status') ??
-          'unavailable';
-    } catch (_) {
-      return 'unavailable';
+  // ---------------- AI-Augmented Search & Review (RAG over local transcripts + items) ----------------
+  Future<String> aiCoreStatus() => const AiCoreLlm().status();
+
+
+  Set<String> _bigrams(String s) {
+    final clean = s.toLowerCase().replaceAll(RegExp(r'[^\u4e00-\u9fa5a-z0-9]+'), '');
+    final out = <String>{};
+    for (var i = 0; i < clean.length; i++) {
+      out.add(clean[i]);
+      if (i + 1 < clean.length) out.add(clean.substring(i, i + 2));
     }
+    return out;
+  }
+
+  double _matchScore(Set<String> qTokens, String candidate) {
+    if (qTokens.isEmpty) return 0;
+    final cTokens = _bigrams(candidate);
+    if (cTokens.isEmpty) return 0;
+    var hits = 0.0;
+    for (final t in qTokens) {
+      if (cTokens.contains(t)) hits += t.length >= 2 ? 2.0 : 0.4;
+    }
+    return hits;
   }
 
   Future<ReviewContextBundle> buildReviewContext({
     required int daysCount,
     required bool compact,
     bool mineOnly = false,
+    String? speakerFilter, // 'all' | 'me' | 'others'
+    String query = '',
   }) async {
+    final effSpeaker = speakerFilter ?? (mineOnly ? 'me' : 'all');
     final now = DateTime.now();
     final dayKeys = <String>[
       for (var i = daysCount - 1; i >= 0; i--)
@@ -709,188 +915,259 @@ ${itemTxt.isEmpty ? '（无）' : itemTxt}''';
     ];
     final allItems = await db.loadItems();
     final slideDays = await db.loadSlideDays();
+    final qTokens = query.trim().isEmpty ? const <String>{} : _bigrams(query);
+
+    final refs = <String, ReviewRef>{};
+    final rankedRefs = <({String id, double score})>[];
+
+    // 1. Collect valid transcripts across selected days
+    final allVoice = <TranscriptLine>[];
+    var slideCount = 0;
+    for (final day in dayKeys) {
+      slideCount += slideDays[day] ?? 0;
+      final rows = await db.loadDayTranscripts(day);
+      for (final r in rows) {
+        if (r.dropReason != null && r.dropReason!.isNotEmpty) continue;
+        if (effSpeaker == 'me' && !r.me) continue;
+        if (effSpeaker == 'others' && r.me) continue;
+        if (r.text.trim().isEmpty) continue;
+        allVoice.add(r);
+      }
+    }
+
+    // Select voice lines: if user asked a specific query, prioritize matching lines + most recent context
+    final maxVoice = compact ? 14 : 60;
+    List<TranscriptLine> chosenVoice;
+    if (allVoice.length <= maxVoice) {
+      chosenVoice = allVoice;
+    } else if (qTokens.isNotEmpty) {
+      final scored = <({int idx, double score})>[
+        for (var i = 0; i < allVoice.length; i++)
+          (idx: i, score: _matchScore(qTokens, allVoice[i].text)),
+      ]..sort((a, b) => b.score.compareTo(a.score));
+      final pickedIdx = <int>{};
+      for (final s in scored.take((maxVoice * 0.65).round())) {
+        if (s.score > 0.8) pickedIdx.add(s.idx);
+      }
+      for (var i = allVoice.length - 1; i >= 0 && pickedIdx.length < maxVoice; i--) {
+        pickedIdx.add(i);
+      }
+      final sortedIdx = pickedIdx.toList()..sort();
+      chosenVoice = [for (final i in sortedIdx) allVoice[i]];
+    } else {
+      chosenVoice = allVoice.sublist(allVoice.length - maxVoice);
+    }
+
+    // 2. Collect relevant tasks & memos/logs (skip personal tasks/memos when focusing solely on others' speech)
+    final daySet = dayKeys.toSet();
+    final relItems = effSpeaker == 'others'
+        ? const <RingItem>[]
+        : allItems.where((i) {
+            final inDay = daySet.any((d) =>
+                i.time.startsWith(d) ||
+                (i.doneAt ?? '').startsWith(d) ||
+                i.doneDates.contains(d));
+            final openTask = i.kind == 'task' && !i.doneNow();
+            final queryHit = qTokens.isNotEmpty &&
+                _matchScore(qTokens, '${i.text} ${i.said.join(' ')}') >= 2.0;
+            return inDay || openTask || queryHit;
+          }).toList();
+
+    final tasks = relItems.where((i) => i.kind == 'task').toList();
+    final notes = relItems.where((i) => i.kind != 'task').toList();
+
+    final maxTasks = compact ? 10 : 25;
+    final maxNotes = compact ? 8 : 25;
+    final shownTasks = tasks.length > maxTasks ? tasks.sublist(tasks.length - maxTasks) : tasks;
+    final shownNotes = notes.length > maxNotes ? notes.sublist(notes.length - maxNotes) : notes;
 
     final buf = StringBuffer();
-    var lineCount = 0;
-    var slideCount = 0;
 
-    final maxTotalChars = compact ? 2200 : 12000;
-    final perDayBudget = (maxTotalChars * 0.72 / daysCount).round().clamp(450, 4500);
-
-    for (final day in dayKeys) {
-      final rows = await db.loadDayTranscripts(day);
-      final valid = rows.where((r) {
-        if (r.dropReason != null && r.dropReason!.isNotEmpty) return false;
-        if (mineOnly && !r.me) return false;
-        return r.text.trim().isNotEmpty;
-      }).toList();
-      lineCount += valid.length;
-      final slides = slideDays[day] ?? 0;
-      slideCount += slides;
-
-      final dayBuf = StringBuffer();
-      dayBuf.writeln('【$day】${slides > 0 ? '（推牌 $slides 次）' : ''}');
-
-      final cache = await db.loadDayCache(day);
-      final todayObj = cache['today'] as Map?;
-      final headline = (todayObj?['headline'] as String? ?? '').trim();
-      if (headline.isNotEmpty) {
-        dayBuf.writeln('当日主题：$headline');
-      }
-
-      if (valid.isEmpty) {
-        dayBuf.writeln('（无语音转写）');
-      } else {
-        final linesText = StringBuffer();
-        // Take the most recent lines if the day exceeds budget
-        final picked = <String>[];
-        var used = 0;
-        for (var i = valid.length - 1; i >= 0; i--) {
-          final r = valid[i];
-          final tag = !r.me ? '[别人] ' : '';
-          final s = '${r.time.substring(0, r.time.length >= 5 ? 5 : r.time.length)} $tag${r.text.trim()}';
-          if (used + s.length + 1 > perDayBudget && picked.isNotEmpty) break;
-          picked.add(s);
-          used += s.length + 1;
+    if (shownTasks.isNotEmpty) {
+      buf.writeln('【任务】');
+      for (var i = 0; i < shownTasks.length; i++) {
+        final item = shownTasks[i];
+        final refId = 'T${i + 1}';
+        final st = item.doneNow() ? '已完成' : '未完成';
+        final whenStr = (item.when != null && item.when!.isNotEmpty) ? ' · ${item.when}' : '';
+        buf.writeln('[$refId] ($st) ${item.text}$whenStr');
+        refs[refId] = ReviewRef(
+          id: refId,
+          kind: 'task',
+          title: item.text,
+          subtitle: '$st$whenStr',
+          item: item,
+        );
+        if (qTokens.isNotEmpty) {
+          rankedRefs.add((id: refId, score: _matchScore(qTokens, '${item.text} ${item.said.join(' ')}')));
         }
-        for (final s in picked.reversed) {
-          linesText.writeln(s);
-        }
-        dayBuf.write(linesText.toString());
       }
-      buf.writeln(dayBuf.toString().trimRight());
-      buf.writeln();
     }
 
-    final daySet = dayKeys.toSet();
-    final relItems = allItems.where((i) {
-      final inDay = daySet.any((d) =>
-          i.time.startsWith(d) ||
-          (i.doneAt ?? '').startsWith(d) ||
-          i.doneDates.contains(d));
-      final openTask = i.kind == 'task' && !i.doneNow();
-      return inDay || openTask;
-    }).toList();
-
-    if (relItems.isNotEmpty) {
-      buf.writeln('【任务 / 记录 / 备忘】');
-      final cap = compact ? 14 : 40;
-      final shown = relItems.length > cap ? relItems.sublist(relItems.length - cap) : relItems;
-      for (final i in shown) {
-        final st = i.kind == 'task' ? (i.doneNow() ? '已完成' : '未完成') : i.kind;
-        buf.writeln('- [$st] ${i.text}${i.when != null && i.when!.isNotEmpty ? '（${i.when}）' : ''}');
+    if (shownNotes.isNotEmpty) {
+      buf.writeln('【备忘/记录】');
+      for (var i = 0; i < shownNotes.length; i++) {
+        final item = shownNotes[i];
+        final refId = 'M${i + 1}';
+        final lbl = kKindLabels[item.kind] ?? item.kind;
+        final hhmm = item.time.length >= 16 ? item.time.substring(5, 16) : item.time;
+        buf.writeln('[$refId] ($lbl $hhmm) ${item.text}');
+        refs[refId] = ReviewRef(
+          id: refId,
+          kind: item.kind == 'log' ? 'log' : 'memo',
+          title: item.text,
+          subtitle: '$lbl · $hhmm',
+          item: item,
+        );
+        if (qTokens.isNotEmpty) {
+          rankedRefs.add((id: refId, score: _matchScore(qTokens, '${item.text} ${item.said.join(' ')}')));
+        }
       }
     }
+
+    if (chosenVoice.isNotEmpty) {
+      buf.writeln('【语音转写】');
+      for (var i = 0; i < chosenVoice.length; i++) {
+        final v = chosenVoice[i];
+        final refId = 'V${i + 1}';
+        final hhmm = v.time.length >= 5 ? v.time.substring(0, 5) : v.time;
+        final shortDay = v.day.length >= 10 ? v.day.substring(5) : v.day;
+        final tag = v.me ? '[我] ' : '[别人] ';
+        final clean = v.text.trim();
+        final clip = clean.length > (compact ? 75 : 160) ? '${clean.substring(0, compact ? 75 : 160)}…' : clean;
+        buf.writeln('[$refId] ($shortDay $hhmm) $tag$clip');
+        refs[refId] = ReviewRef(
+          id: refId,
+          kind: 'voice',
+          title: clean,
+          subtitle: '$shortDay $hhmm · ${v.me ? '我' : '别人'}${v.audioPath != null ? ' · 有原声' : ''}',
+          transcript: v,
+        );
+        if (qTokens.isNotEmpty) {
+          rankedRefs.add((id: refId, score: _matchScore(qTokens, clean)));
+        }
+      }
+    }
+
+    rankedRefs.sort((a, b) => b.score.compareTo(a.score));
+    final fallbackTop = [
+      for (final r in rankedRefs.take(3))
+        if (r.score >= 2.0 && refs[r.id] != null) refs[r.id]!,
+    ];
 
     var text = buf.toString().trim();
-    if (text.length > maxTotalChars) {
-      text = text.substring(text.length - maxTotalChars);
+    final maxChars = compact ? 2300 : 12000;
+    if (text.length > maxChars) {
+      text = text.substring(text.length - maxChars);
     }
 
     return ReviewContextBundle(
       text: text,
       daysCount: daysCount,
-      transcriptLines: lineCount,
+      transcriptLines: allVoice.length,
       itemCount: relItems.length,
       slideCount: slideCount,
+      refs: refs,
+      fallbackRefs: fallbackTop,
     );
   }
 
   Future<ReviewReply> chatReview({
     required AppSettings settings,
     required bool useAiCore,
-    required String contextText,
+    required ReviewContextBundle contextBundle,
     required List<ReviewMessage> history,
     required String question,
   }) async {
     final sw = Stopwatch()..start();
-    final sysPrompt = '''你是用户的私人复盘搭档（Teletine）。请严格基于下面提供的真实语音转写、任务与记录来陪用户复盘。
-原则：
-1. 忠于记录：只引用和推断记录里实际发生的事，不要编造没提过的细节；如果记录太少就直说。
-2. 直接有用：结论先行、分点清晰、语言自然克制，不讲空洞鸡汤。
-3. 帮用户抓盲点：指出真正值得推进的下一步、遗漏的承诺或值得沉淀的想法。
+    final sysPrompt = '''你是用户的记忆检索与复盘助手（Teletine）。请根据下面带编号的真实记录，给用户**简短、直接、人话**的回答。
+输出要求：
+1. 控制在 2～4 句内，直接给结论或提炼，**绝对不要大段照抄原句**（App 会在下方自动展示你引用的原卡片）。
+2. **禁止使用任何 Markdown 符号**（不要用 **、###、*、表格），分段或用「1. 2.」即可。
+3. 忠于记录，没提到的不要编造。
+4. 最后单独另起一行，列出你参考的编号，格式严格如：参考：T1, V3, M2（没参考到就写 参考：无）。
 
---- 用户的真实记录（仅文本，音频未离开设备） ---
-${contextText.isEmpty ? '（所选时间段内暂无记录）' : contextText}''';
+--- 带编号的真实记录 ---
+${contextBundle.text.isEmpty ? '（暂无记录）' : contextBundle.text}''';
 
+    final LocalLlm llm;
     if (useAiCore) {
-      const ch = MethodChannel('teletine/aicore');
-      final st = await ch.invokeMethod<String>('ensure');
+      llm = const AiCoreLlm();
+      final st = await llm.ensure();
       if (st != 'available') {
         throw Exception('端侧 AI Core 不可用（当前状态：$st）。请确认设备支持 Gemini Nano 且系统 AI Core 已更新。');
       }
-      final recent = history.length > 4 ? history.sublist(history.length - 4) : history;
-      final conv = StringBuffer(sysPrompt);
-      conv.writeln('\n\n--- 对话 ---');
-      for (final m in recent) {
-        conv.writeln('${m.isUser ? '用户' : '复盘搭档'}：${m.text}');
+    } else {
+      if (settings.apiBaseUrl.trim().isEmpty || settings.isAiCore || settings.apiModel.trim().isEmpty) {
+        throw Exception('请先在设置里配置电脑或云端 API 地址与模型名（例如 http://127.0.0.1:1234/v1）');
       }
-      conv.writeln('用户：$question');
-      conv.writeln('复盘搭档：');
-
-      final raw = await ch
-              .invokeMethod<String>('generate', {'prompt': conv.toString(), 'temperature': 0.35})
-              .timeout(const Duration(seconds: 90)) ??
-          '';
-      sw.stop();
-      final cleaned = raw.trim();
-      if (cleaned.isEmpty) {
-        throw Exception('AI Core 返回为空（可能是上下文超限或触发安全过滤）');
-      }
-      return ReviewReply(
-        text: cleaned,
-        engineLabel: '端侧 AI Core',
-        elapsedMs: sw.elapsedMilliseconds,
-      );
+      llm = OpenAiCompatLlm(settings);
     }
+    final rawReply = await llm.chat(
+      system: sysPrompt,
+      history: [for (final m in history) LlmTurn(m.isUser, m.text)],
+      user: question,
+    );
+    final engineLabel = llm.label;
 
-    if (settings.apiBaseUrl.trim().isEmpty || settings.isAiCore || settings.apiModel.trim().isEmpty) {
-      throw Exception('请先在设置里配置电脑或云端 API 地址与模型名（例如 http://127.0.0.1:1234/v1）');
-    }
-
-    final base = settings.apiBaseUrl.trim().replaceAll(RegExp(r'/+$'), '');
-    final uri = Uri.parse('$base/chat/completions');
-    final headers = <String, String>{
-      'Content-Type': 'application/json',
-      if (settings.apiKey.trim().isNotEmpty)
-        'Authorization': 'Bearer ${settings.apiKey.trim()}',
-    };
-    final recent = history.length > 10 ? history.sublist(history.length - 10) : history;
-    final messages = <Map<String, String>>[
-      {'role': 'system', 'content': sysPrompt},
-      for (final m in recent) {'role': m.isUser ? 'user' : 'assistant', 'content': m.text},
-      {'role': 'user', 'content': question},
-    ];
-    final resp = await http
-        .post(
-          uri,
-          headers: headers,
-          body: jsonEncode({
-            'model': settings.apiModel.trim(),
-            'temperature': 0.45,
-            'messages': messages,
-          }),
-        )
-        .timeout(const Duration(seconds: 120));
     sw.stop();
-    if (resp.statusCode < 200 || resp.statusCode >= 300) {
-      throw Exception('HTTP ${resp.statusCode}: ${utf8.decode(resp.bodyBytes)}');
-    }
-    final data = jsonDecode(utf8.decode(resp.bodyBytes)) as Map<String, dynamic>;
-    var content =
-        ((data['choices'] as List).first as Map)['message']['content'] as String;
-    content = content
+    var cleaned = rawReply
         .replaceAll(RegExp(r'<think>[\s\S]*?</think>', multiLine: true), '')
         .trim();
-    if (content.isEmpty) {
+    if (cleaned.isEmpty) {
       throw Exception('模型返回为空');
     }
+
+    // Extract verified [T#] / [M#] / [V#] citation IDs from trailing `参考：...` or inline tags
+    final citedIds = <String>[];
+    final idPat = RegExp(r'\b([TMV]\d{1,3})\b', caseSensitive: false);
+    for (final m in idPat.allMatches(cleaned)) {
+      final id = m.group(1)!.toUpperCase();
+      if (contextBundle.refs.containsKey(id) && !citedIds.contains(id)) {
+        citedIds.add(id);
+      }
+    }
+
+    // Strip raw trailing `参考：...` line & raw bracketed IDs `[T1]` from display text
+    cleaned = cleaned
+        .replaceAll(RegExp(r'\n?\s*参考\s*[：:].*$', multiLine: true), '')
+        .replaceAll(RegExp(r'\s*\[[TMV]\d{1,3}(?:\s*[,，、]\s*[TMV]\d{1,3})*\]', caseSensitive: false), '')
+        .replaceAll(RegExp(r'^#{1,6}\s*', multiLine: true), '')
+        .trim();
+
+    var refs = [
+      for (final id in citedIds.take(5)) contextBundle.refs[id]!,
+    ];
+    // Local search fallback if 2B model forgot to emit IDs
+    if (refs.isEmpty && contextBundle.fallbackRefs.isNotEmpty) {
+      refs = contextBundle.fallbackRefs.take(3).toList();
+    }
+
     return ReviewReply(
-      text: content,
-      engineLabel: settings.shortModelLabel,
+      text: cleaned,
+      engineLabel: engineLabel,
       elapsedMs: sw.elapsedMilliseconds,
+      refs: refs,
     );
   }
+}
+
+class ReviewRef {
+  const ReviewRef({
+    required this.id,
+    required this.kind, // task | memo | log | voice
+    required this.title,
+    required this.subtitle,
+    this.item,
+    this.transcript,
+  });
+
+  final String id;
+  final String kind;
+  final String title;
+  final String subtitle;
+  final RingItem? item;
+  final TranscriptLine? transcript;
 }
 
 class ReviewContextBundle {
@@ -900,6 +1177,8 @@ class ReviewContextBundle {
     required this.transcriptLines,
     required this.itemCount,
     required this.slideCount,
+    this.refs = const {},
+    this.fallbackRefs = const [],
   });
 
   final String text;
@@ -907,6 +1186,8 @@ class ReviewContextBundle {
   final int transcriptLines;
   final int itemCount;
   final int slideCount;
+  final Map<String, ReviewRef> refs;
+  final List<ReviewRef> fallbackRefs;
 }
 
 class ReviewMessage {
@@ -916,6 +1197,7 @@ class ReviewMessage {
     this.engineLabel,
     this.elapsedMs,
     this.isError = false,
+    this.refs = const [],
   });
 
   final bool isUser;
@@ -923,6 +1205,7 @@ class ReviewMessage {
   final String? engineLabel;
   final int? elapsedMs;
   final bool isError;
+  final List<ReviewRef> refs;
 }
 
 class ReviewReply {
@@ -930,9 +1213,11 @@ class ReviewReply {
     required this.text,
     required this.engineLabel,
     required this.elapsedMs,
+    this.refs = const [],
   });
 
   final String text;
   final String engineLabel;
   final int elapsedMs;
+  final List<ReviewRef> refs;
 }

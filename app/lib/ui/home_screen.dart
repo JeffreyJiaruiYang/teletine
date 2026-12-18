@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'companion.dart';
 import 'search_page.dart';
 import 'journal.dart';
@@ -14,12 +15,10 @@ import 'package:flutter/services.dart';
 import '../ble/pendant_controller.dart';
 import '../models/app_models.dart';
 import '../theme/paper_theme.dart';
-import 'battery_chart_sheet.dart';
 import 'blobmoji.dart';
 import 'device_page.dart';
 import 'item_editor_sheet.dart';
 import 'mascot.dart';
-import 'review_chat_page.dart';
 import 'ring_calendar.dart';
 import 'settings_sheet.dart';
 
@@ -34,9 +33,11 @@ class HomeScreen extends StatefulWidget {
 }
 
 class _HomeScreenState extends State<HomeScreen> {
+  final _openMusic = <Object>{};
   bool _slideDrawerOpen = false;
   int _completions = 0;
   int? _expandedItem;
+  bool _showArchived = false;
   final _actionsKey = GlobalKey();
 
   void _closeActions() {
@@ -51,7 +52,7 @@ class _HomeScreenState extends State<HomeScreen> {
       ..removeCurrentSnackBar()
       ..showSnackBar(
         SnackBar(
-          content: const Text('已删除'),
+          content: const Text('已删除，30 天内可在回收站找回'),
           action: SnackBarAction(
             label: '撤销',
             onPressed: () => controller.restoreItem(item),
@@ -67,11 +68,43 @@ class _HomeScreenState extends State<HomeScreen> {
   String? _playing;
   bool _denoisePlayback = true;
   bool _preparingPlayback = false;
+  bool _compliancePromptShown = false;
 
   @override
   void initState() {
     super.initState();
     widget.controller.addListener(_onChanged);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _maybeShowComplianceNotice());
+  }
+
+  void _maybeShowComplianceNotice() {
+    if (!mounted || _compliancePromptShown) return;
+    final c = widget.controller;
+    if (c.settings.complianceAck) return;
+    _compliancePromptShown = true;
+    showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => AlertDialog(
+        title: const Text('隐私与合法使用告知'),
+        content: const Text(
+          'Teletine 是您的个人随身语音备忘与灵感助手：\n\n'
+          '1. 声音与转写全部在本机离线处理与存储，原始音频永不上传云端；外接公网模型接口强制使用 HTTPS (TLS) 加密传输。\n'
+          '2. 录入声纹后，系统默认仅保留符合您声纹的机主原声片段。\n'
+          '3. 请尊重他人隐私：在与他人交谈、会议或受限场所使用时，请遵守当地法律法规并提前告知对方，或随时通过吊坠按键一键关机。',
+          style: TextStyle(fontSize: 13.5, height: 1.5),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () {
+              Navigator.pop(ctx);
+              c.updateSettings(c.settings.copyWith(complianceAck: true));
+            },
+            child: const Text('我已了解并遵守', style: TextStyle(fontWeight: FontWeight.w700)),
+          ),
+        ],
+      ),
+    );
   }
 
   Future<void> _togglePlay(String rawPath) async {
@@ -107,7 +140,9 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   void _onChanged() {
-    if (mounted) setState(() {});
+    if (!mounted) return;
+    setState(() {});
+    _maybeShowComplianceNotice();
   }
 
   @override
@@ -136,22 +171,10 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  void _openBatteryChart(PaperPalette pal) {
-    final c = widget.controller;
-    showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: Colors.transparent,
-      builder: (_) => BatteryChartSheet(
-        palette: pal,
-        currentPercent: c.battery,
-        charging: c.batteryCharging,
-        history: c.batteryHistory,
-      ),
-    );
-  }
-
   void _openEditor(RingItem item, PaperPalette pal) {
+    final c = widget.controller;
+    final linkedLog = c.linkedCompletionLogFor(item);
+    final linkedTask = c.linkedTaskFor(item);
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
@@ -159,7 +182,17 @@ class _HomeScreenState extends State<HomeScreen> {
       builder: (_) => ItemEditorSheet(
         item: item,
         palette: pal,
-        onSave: (text, kind, when, repeat) => widget.controller.editItem(
+        linkedLog: linkedLog,
+        linkedTaskTitle: linkedTask?.text,
+        onUndoDone: (item.kind == 'task' && item.doneNow())
+            ? () => c.undoTaskCompletion(item)
+            : (linkedTask != null && linkedTask.doneNow())
+                ? () => c.undoTaskCompletion(linkedTask)
+                : null,
+        onSaveLinkedLog: linkedLog == null
+            ? null
+            : (txt) => c.updateLinkedLogText(linkedLog, txt),
+        onSave: (text, kind, when, repeat) => c.editItem(
           item,
           text: text,
           kind: kind,
@@ -276,6 +309,7 @@ class _HomeScreenState extends State<HomeScreen> {
                                 builder: (shown) => Padding(
                                   padding: const EdgeInsets.only(bottom: 19),
                                   child: MascotFriend(
+
                                     style: shown,
                                     completions: _completions,
                                     controller: c,
@@ -286,6 +320,8 @@ class _HomeScreenState extends State<HomeScreen> {
                               ),
                             ),
 
+                          if (c.pendingCompletions.isNotEmpty)
+                            _buildPendingReviewBanner(c, pal),
                           if (c.downloadingModels ||
                               c.modelError != null ||
                               (c.modelPaths != null && !c.modelPaths!.asrReady))
@@ -318,43 +354,34 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  void _openTools(PendantController c, PaperPalette pal) =>
+  /// 设备相关的东西都在设备页（二级页面），不再弹窗。
+  void _openDevice(PendantController c) => Navigator.push(
+        context,
+        MaterialPageRoute(builder: (_) => DevicePage(controller: c)),
+      );
+
+  void _openHeard(PendantController c, PaperPalette pal) =>
       showModalBottomSheet<void>(
         context: context,
-        isScrollControlled: true,
         backgroundColor: pal.card,
-        shape: const RoundedRectangleBorder(
-          borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
-        ),
+        showDragHandle: true,
         builder: (_) => SafeArea(
           child: ListenableBuilder(
             listenable: c,
             builder: (context, _) => SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  const SizedBox(height: 20),
-                  Text('设备状态', style: pal.headStyle(size: 19)),
-                  TextButton(
-                    onPressed: () => Navigator.push(
-                      context,
-                      MaterialPageRoute(
-                        builder: (_) => DevicePage(controller: c),
-                      ),
-                    ),
-                    child: const Text('设备详情'),
-                  ),
-                  const SizedBox(height: 12),
-                  _heardDetails(c, pal),
-                  _buildTelemetryBar(c, pal),
-                  _buildVoiceprintStrip(c, pal),
-                  _buildSlideDrawer(c, pal),
-                ],
-              ),
+              child: _heardDetails(c, pal),
             ),
           ),
         ),
       );
+
+  static IconData _batteryIcon(int? pct) {
+    if (pct == null) return Icons.bluetooth_connected_rounded;
+    if (pct <= 15) return Icons.battery_1_bar_rounded;
+    if (pct <= 40) return Icons.battery_3_bar_rounded;
+    if (pct <= 75) return Icons.battery_5_bar_rounded;
+    return Icons.battery_full_rounded;
+  }
 
   Widget _buildHeader(PendantController c, PaperPalette pal) {
     final linked = c.linkState == 'connected';
@@ -377,27 +404,13 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
           ),
           Tooltip(
-            message: '声纹与设备',
-            child: TextButton.icon(
-              onPressed: () => _openTools(c, pal),
-              style: TextButton.styleFrom(
-                padding: const EdgeInsets.symmetric(horizontal: 6),
-                foregroundColor: pal.ink,
-              ),
-              icon: const Icon(Icons.touch_app_rounded, size: 18),
-              label: Text(
-                '${c.slideToday.total}',
-                semanticsLabel: '今日推牌 ${c.slideToday.total} 次',
-                style: pal.serifStyle(size: 12, weight: FontWeight.w700),
-              ),
-            ),
-          ),
-          Material(
+            message: '设备',
+            child: Material(
             color: Colors.transparent,
             borderRadius: BorderRadius.circular(30),
             child: InkWell(
               borderRadius: BorderRadius.circular(30),
-              onTap: linked ? () => _openBatteryChart(pal) : c.manualReconnect,
+              onTap: () => _openDevice(c),
               child: Padding(
                 padding: const EdgeInsets.symmetric(
                   horizontal: 11,
@@ -406,11 +419,11 @@ class _HomeScreenState extends State<HomeScreen> {
                 child: Row(
                   children: [
                     Icon(
-                      linked
-                          ? (c.batteryCharging
-                                ? Icons.battery_charging_full_rounded
-                                : Icons.bluetooth_connected_rounded)
-                          : Icons.bluetooth_searching_rounded,
+                      !linked
+                          ? Icons.bluetooth_searching_rounded
+                          : c.batteryCharging
+                          ? Icons.battery_charging_full_rounded
+                          : _batteryIcon(c.battery),
                       color: pal.accent,
                       size: 16,
                     ),
@@ -418,9 +431,7 @@ class _HomeScreenState extends State<HomeScreen> {
                     Text(
                       linked
                           ? (c.battery == null ? '已连接' : '${c.battery}%')
-                          : c.linkState == 'disconnected'
-                          ? '重新连接'
-                          : '扫描中',
+                          : '未连接',
                       style: pal.serifStyle(
                         size: 12,
                         color: pal.accent,
@@ -432,17 +443,16 @@ class _HomeScreenState extends State<HomeScreen> {
               ),
             ),
           ),
-          IconButton(
-            tooltip: '和 AI 复盘',
-            onPressed: () => Navigator.of(context).push(MaterialPageRoute<void>(
-              builder: (_) => ReviewChatPage(controller: c),
-            )),
-            icon: Icon(Icons.auto_awesome_rounded, color: pal.accent, size: 22),
           ),
           IconButton(
-            tooltip: '搜索全部记录',
+            tooltip: '搜索与 AI 对话',
             onPressed: () => Navigator.of(context).push(MaterialPageRoute<void>(
-              builder: (_) => SearchPage(store: c.db, palette: pal, mine: c.settings.trMine),
+              builder: (_) => SearchPage(
+                store: c.db,
+                palette: pal,
+                controller: c,
+                speaker: c.settings.trSpeaker,
+              ),
             )),
             icon: Icon(Icons.search_rounded, color: pal.ink, size: 25),
           ),
@@ -457,71 +467,71 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  // ---------------- Telemetry Bar: 00:00:00  %  IMU  LOST  API ----------------
-  Widget _buildTelemetryBar(PendantController c, PaperPalette pal) {
-    final batLabel = c.battery == null
-        ? '— %'
-        : '${c.batteryCharging ? '⚡' : ''}${c.battery} %';
-    final imuLabel = c.imuActive ? 'IMU ● 100HZ' : 'IMU —';
-    final apiLabel = c.settings.apiConfigured
-        ? '${c.settings.shortModelLabel} ●${c.pendingCount > 0 ? ' · ${c.pendingCount}' : ''}'
-        : 'API 未配${c.pendingCount > 0 ? ' · ${c.pendingCount}' : ''}';
-
+  Widget _buildPendingReviewBanner(PendantController c, PaperPalette pal) {
+    final p = c.pendingCompletions.first;
+    final task = c.items.where((i) => i.id == p.taskId).firstOrNull;
+    if (task == null) return const SizedBox.shrink();
+    final extra = c.pendingCompletions.length > 1
+        ? '（共 ${c.pendingCompletions.length} 条待确认）'
+        : '';
     return Container(
-      padding: const EdgeInsets.fromLTRB(16, 6, 16, 9),
+      margin: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+      padding: const EdgeInsets.fromLTRB(13, 10, 11, 10),
       decoration: BoxDecoration(
-        border: Border(bottom: BorderSide(color: pal.line, width: 1)),
+        color: pal.card,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: pal.accent.withValues(alpha: 0.45)),
       ),
-      child: Wrap(
-        spacing: 14,
-        runSpacing: 10,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            _fmtDuration(c.sessionSecs),
-            style: pal.typeStyle(size: 11, letterSpacing: 0.7),
+            '${p.hhmm} 你提到「${p.logText}」，是把「${task.text}」搞定了吗？$extra',
+            style: pal.serifStyle(size: 13.5, height: 1.45),
           ),
-          GestureDetector(
-            onTap: () => _openBatteryChart(pal),
-            behavior: HitTestBehavior.opaque,
-            child: Text(
-              batLabel,
-              style: pal.typeStyle(
-                size: 11,
-                color: c.batteryCharging ? pal.accent : pal.muted,
-                letterSpacing: 0.7,
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              GestureDetector(
+                onTap: () async {
+                  await c.confirmPendingCompletion(p);
+                  if (mounted) setState(() => _completions++);
+                },
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+                  decoration: BoxDecoration(
+                    color: pal.accent,
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Text(
+                    '✓ 是的，完成了',
+                    style: pal.serifStyle(size: 12, color: pal.card, weight: FontWeight.w700),
+                  ),
+                ),
               ),
-            ),
-          ),
-          Text(
-            imuLabel,
-            style: pal.typeStyle(
-              size: 11,
-              color: c.imuActive ? pal.ink : pal.muted,
-              letterSpacing: 0.5,
-            ),
-          ),
-          Text(
-            'LOST ${c.lostPackets}',
-            style: pal.typeStyle(size: 11, letterSpacing: 0.6),
-          ),
-          GestureDetector(
-            onTap: () => _openSettings(pal),
-            behavior: HitTestBehavior.opaque,
-            child: Text(
-              apiLabel,
-              style: pal.typeStyle(
-                size: 11,
-                color: c.settings.apiConfigured ? pal.ink : pal.accent,
-                letterSpacing: 0.5,
+              const SizedBox(width: 8),
+              GestureDetector(
+                onTap: () => c.dismissPendingCompletion(p.id),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 5),
+                  decoration: BoxDecoration(
+                    color: pal.paper,
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: pal.line),
+                  ),
+                  child: Text(
+                    '不是这件',
+                    style: pal.serifStyle(size: 12, color: pal.muted),
+                  ),
+                ),
               ),
-            ),
+            ],
           ),
         ],
       ),
     );
   }
 
-  // ---------------- Heard Status Strip + Quick Flash Note ----------------
   Widget _heardDetails(PendantController c, PaperPalette pal) {
     final h = c.heard;
     Widget content;
@@ -583,7 +593,7 @@ class _HomeScreenState extends State<HomeScreen> {
     final cat = companion.value.preset == bingbingIndex;
     final h = c.heard;
     final label = h.isDefault
-        ? '说「欧米欧米」'
+        ? '说「${c.settings.primaryWakeWord}」'
         : h.rejected
         ? '声纹未匹配'
         : h.text;
@@ -609,7 +619,7 @@ class _HomeScreenState extends State<HomeScreen> {
                       borderRadius: left,
                       child: InkWell(
                         borderRadius: left,
-                        onTap: () => _openTools(c, pal),
+                        onTap: () => _openHeard(c, pal),
                         child: Container(
                           constraints: const BoxConstraints(minHeight: 52),
                           padding: const EdgeInsets.symmetric(
@@ -724,7 +734,7 @@ class _HomeScreenState extends State<HomeScreen> {
         .where((i) => i.kind == 'log' && i.time.startsWith(today))
         .length;
     final memos = c.items
-        .where((i) => i.kind == 'memo' || i.kind == 'pending')
+        .where((i) => (i.kind == 'memo' && !i.done) || i.kind == 'pending')
         .length;
 
     final tabs = [
@@ -1023,6 +1033,49 @@ class _HomeScreenState extends State<HomeScreen> {
               ],
             ),
           ),
+          if (!fin)
+            for (final p in c.pendingCompletions.where((x) => x.taskId == i.id).take(1))
+              Container(
+                margin: const EdgeInsets.only(top: 6),
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                decoration: BoxDecoration(
+                  color: pal.accentSoft,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: pal.accent.withValues(alpha: 0.35)),
+                ),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        '💬 ${p.hhmm} 提到「${p.logText}」，标为完成？',
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: pal.serifStyle(size: 12, color: pal.ink),
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    GestureDetector(
+                      onTap: () async {
+                        await c.confirmPendingCompletion(p);
+                        if (mounted) setState(() => _completions++);
+                      },
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                        decoration: BoxDecoration(
+                          color: pal.accent,
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: Text('确认', style: pal.serifStyle(size: 11.5, color: pal.card, weight: FontWeight.w700)),
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    GestureDetector(
+                      onTap: () => c.dismissPendingCompletion(p.id),
+                      child: Text('忽略', style: pal.serifStyle(size: 11.5, color: pal.muted)),
+                    ),
+                  ],
+                ),
+              ),
         ],
       ),
       onEdit: () => _openEditor(i, pal),
@@ -1100,11 +1153,18 @@ class _HomeScreenState extends State<HomeScreen> {
   Widget _buildMemoList(PendantController c, PaperPalette pal) {
     final pending = c.items.where((i) => i.kind == 'pending').toList();
     final memos = c.items
-        .where((i) => i.kind == 'memo')
+        .where((i) => i.kind == 'memo' && !i.done)
         .toList()
         .reversed
         .toList();
-    if (pending.isEmpty && memos.isEmpty) return _emptyState('还没有备忘', pal);
+    final archived = c.items
+        .where((i) => i.kind == 'memo' && i.done)
+        .toList()
+        .reversed
+        .toList();
+    if (pending.isEmpty && memos.isEmpty && archived.isEmpty) {
+      return _emptyState('还没有备忘', pal);
+    }
 
     return ListView(
       padding: const EdgeInsets.symmetric(vertical: 6),
@@ -1161,33 +1221,79 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
             onEdit: () => _openEditor(i, pal),
             onDelete: () => _deleteWithUndo(i),
+            onArchive: () => _archiveWithUndo(i),
           ),
+        if (archived.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(6, 8, 6, 0),
+            child: TextButton.icon(
+              style: TextButton.styleFrom(foregroundColor: pal.muted),
+              onPressed: () => setState(() => _showArchived = !_showArchived),
+              icon: Icon(
+                _showArchived ? Icons.expand_less_rounded : Icons.inventory_2_outlined,
+                size: 18,
+              ),
+              label: Text('已归档 ${archived.length} 条'),
+            ),
+          ),
+        if (_showArchived)
+          for (final i in archived)
+            _editorialRow(
+              item: i,
+              fresh: false,
+              pal: pal,
+              lead: const SizedBox(),
+              body: Text(
+                i.text,
+                style: pal.serifStyle(size: 14, color: pal.muted),
+              ),
+              onEdit: () => _openEditor(i, pal),
+              onDelete: () => _deleteWithUndo(i),
+              onArchive: () => widget.controller.setMemoArchived(i, false),
+              archiveLabel: '取消归档',
+            ),
       ],
     );
   }
 
-  Widget _buildTranscriptList(PendantController c, PaperPalette pal) {
-    final lite = c.settings.trLite;
-    final mine = c.settings.trMine;
-
-    bool meaningful(TranscriptLine t) {
-      if (t.dropReason != null && t.dropReason!.isNotEmpty) return false;
-      final stripped = t.text.replaceAll(
-        RegExp(r'[\s，。！？、,.!?…~嗯啊哦呃额哈呀吧呢嘛唉诶欸]'),
-        '',
+  Future<void> _archiveWithUndo(RingItem item) async {
+    final controller = widget.controller;
+    await controller.setMemoArchived(item, true);
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..removeCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: const Text('已归档，在备忘最下面能找到'),
+          action: SnackBarAction(
+            label: '撤销',
+            onPressed: () => controller.setMemoArchived(item, false),
+          ),
+        ),
       );
-      return stripped.length >= 3;
-    }
+  }
 
-    final shown = c.transcripts
-        .where(
-          (t) =>
-              (!lite || meaningful(t)) &&
-              (!mine || (t.me && t.dropReason == null)),
-        )
+  Widget _buildTranscriptList(PendantController c, PaperPalette pal) {
+    c.ensureTranscriptView();
+    final lite = c.settings.trLite;
+    final spk = c.settings.trSpeaker;
+    // 按过滤条件从库里分页取来的（音乐、背景声不占「自己」的额度），新的在上
+    final shown = c.trView
+        .where((t) => transcriptVisible(t, speaker: spk, lite: lite))
         .toList()
         .reversed
         .toList();
+    // 连着的音乐 / 唱歌句子并成一行，点开再看每一句
+    bool isMusic(TranscriptLine t) => t.event == 'BGM' || t.event == 'Singing';
+    final entries = <List<TranscriptLine>>[];
+    for (final t in shown) {
+      final last = entries.isEmpty ? null : entries.last;
+      if (last != null && isMusic(t) && isMusic(last.first) && last.first.day == t.day) {
+        last.add(t);
+      } else {
+        entries.add([t]);
+      }
+    }
 
     return Column(
       children: [
@@ -1198,7 +1304,7 @@ class _HomeScreenState extends State<HomeScreen> {
             children: [
               Expanded(
                 child: Wrap(
-                  spacing: 12,
+                  spacing: 10,
                   runSpacing: 6,
                   crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
@@ -1209,20 +1315,81 @@ class _HomeScreenState extends State<HomeScreen> {
                       onTap: () =>
                           c.updateSettings(c.settings.copyWith(trLite: !lite)),
                     ),
-                    _miniCheck(
-                      label: '只看自己',
-                      value: mine,
-                      pal: pal,
-                      onTap: () =>
-                          c.updateSettings(c.settings.copyWith(trMine: !mine)),
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        for (final opt in const [
+                          ('all', '全部'),
+                          ('me', '自己'),
+                          ('others', '别人'),
+                        ])
+                          GestureDetector(
+                            onTap: () => c.updateSettings(
+                              c.settings.copyWith(trSpeaker: opt.$1),
+                            ),
+                            behavior: HitTestBehavior.opaque,
+                            child: Container(
+                              margin: const EdgeInsets.only(right: 4),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 7,
+                                vertical: 2,
+                              ),
+                              decoration: BoxDecoration(
+                                color: spk == opt.$1 ? pal.accentSoft : pal.card,
+                                border: Border.all(
+                                  color: spk == opt.$1 ? pal.accent : pal.line,
+                                ),
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                              child: Text(
+                                opt.$2,
+                                style: pal.typeStyle(
+                                  size: 10.5,
+                                  color: spk == opt.$1 ? pal.accent : pal.muted,
+                                ),
+                              ),
+                            ),
+                          ),
+                      ],
                     ),
                     _miniCheck(
                       label: '保存录音',
                       value: c.settings.keepAudio,
                       pal: pal,
-                      onTap: () => c.updateSettings(
-                        c.settings.copyWith(keepAudio: !c.settings.keepAudio),
-                      ),
+                      onTap: () async {
+                        if (c.settings.keepAudio) {
+                          await c.updateSettings(c.settings.copyWith(keepAudio: false));
+                          return;
+                        }
+                        final ok = await showDialog<bool>(
+                          context: context,
+                          builder: (ctx) => AlertDialog(
+                            title: const Text('开启本机录音保留？'),
+                            content: Text(
+                              '开启后仅在本机私有目录保留符合您声纹的机主原声片段（他人语音不保存原声），默认 ${c.settings.keepAudioDays} 天后自动删除，绝不上传云端。\n\n'
+                              '${c.voiceEnrolled ? '' : '提示：您尚未录入声纹，建议先录入声纹以便自动过滤旁人声音。\n\n'}'
+                              '请遵守当地法律法规，在与他人交谈或私密场所提前告知或随时关闭录音。',
+                              style: const TextStyle(fontSize: 13.5, height: 1.5),
+                            ),
+                            actions: [
+                              TextButton(
+                                onPressed: () => Navigator.pop(ctx, false),
+                                child: const Text('暂不开启'),
+                              ),
+                              TextButton(
+                                onPressed: () => Navigator.pop(ctx, true),
+                                child: Text(
+                                  '已知晓并开启',
+                                  style: TextStyle(color: pal.accent, fontWeight: FontWeight.w700),
+                                ),
+                              ),
+                            ],
+                          ),
+                        );
+                        if (ok == true) {
+                          await c.updateSettings(c.settings.copyWith(keepAudio: true));
+                        }
+                      },
                     ),
                     if (c.settings.keepAudio)
                       GestureDetector(
@@ -1290,20 +1457,25 @@ class _HomeScreenState extends State<HomeScreen> {
               ),
               const SizedBox(width: 8),
               Text(
-                '${shown.length} / ${c.transcripts.length} 句',
+                '${shown.length}${c.trViewEnd ? '' : '+'} 句',
                 style: pal.typeStyle(size: 11),
               ),
             ],
           ),
         ),
         Expanded(
-          child: shown.isEmpty
+          child: shown.isEmpty && !c.trViewLoading && c.trViewEnd
               ? _emptyState('还没有转写', pal)
               : ListView.builder(
                   padding: const EdgeInsets.only(bottom: 10),
-                  itemCount: shown.length,
+                  itemCount: entries.length + 1,
                   itemBuilder: (context, idx) {
-                    final t = shown[idx];
+                    if (idx == entries.length) return _transcriptFooter(c, pal);
+                    final group = entries[idx];
+                    final t = group.first;
+                    final prevDay = idx == 0 ? todayYmd() : entries[idx - 1].first.day;
+                    final dayHeader = t.day == prevDay ? null : _transcriptDayHeader(t.day, pal);
+                    Widget lineRow(TranscriptLine t) {
                     final isOther = !t.me || t.dropReason != null;
                     final why = t.dropReason != null
                         ? '⊘ ${t.dropReason}，已丢弃'
@@ -1320,7 +1492,7 @@ class _HomeScreenState extends State<HomeScreen> {
                         ? ''
                         : ' ${t.score!.toStringAsFixed(2)}';
 
-                    return Padding(
+                    final row = Padding(
                       padding: const EdgeInsets.symmetric(
                         horizontal: 16,
                         vertical: 5,
@@ -1339,30 +1511,36 @@ class _HomeScreenState extends State<HomeScreen> {
                             ),
                           ),
                           Expanded(
-                            child: Text.rich(
-                              TextSpan(
-                                style: pal.serifStyle(
-                                  size: 14,
-                                  color: isOther ? pal.muted : pal.ink,
-                                ),
-                                children: [
-                                  if (primaryBlobForLine(t) case final blob?)
-                                    WidgetSpan(
-                                      alignment: PlaceholderAlignment.middle,
-                                      child: Padding(
-                                        padding: const EdgeInsets.only(
-                                          right: 5,
+                            child: GestureDetector(
+                              behavior: HitTestBehavior.opaque,
+                              onTap: t.dropReason == null
+                                  ? () => _showSpeakerCorrectionSheet(t, pal)
+                                  : null,
+                              child: Text.rich(
+                                TextSpan(
+                                  style: pal.serifStyle(
+                                    size: 14,
+                                    color: isOther ? pal.muted : pal.ink,
+                                  ),
+                                  children: [
+                                    if (primaryBlobForLine(t) case final blob?)
+                                      WidgetSpan(
+                                        alignment: PlaceholderAlignment.middle,
+                                        child: Padding(
+                                          padding: const EdgeInsets.only(
+                                            right: 5,
+                                          ),
+                                          child: BlobmojiIcon(blob, size: 17),
                                         ),
-                                        child: BlobmojiIcon(blob, size: 17),
                                       ),
-                                    ),
-                                  TextSpan(text: t.text),
-                                  if (why.isNotEmpty || sc.isNotEmpty)
-                                    TextSpan(
-                                      text: '  $why$sc',
-                                      style: pal.typeStyle(size: 10.5),
-                                    ),
-                                ],
+                                    TextSpan(text: t.text),
+                                    if (why.isNotEmpty || sc.isNotEmpty)
+                                      TextSpan(
+                                        text: '  $why$sc',
+                                        style: pal.typeStyle(size: 10.5),
+                                      ),
+                                  ],
+                                ),
                               ),
                             ),
                           ),
@@ -1400,10 +1578,104 @@ class _HomeScreenState extends State<HomeScreen> {
                         ],
                       ),
                     );
+                    return row;
+                    }
+
+                    final Widget content;
+                    if (group.length == 1) {
+                      content = lineRow(t);
+                    } else {
+                      final key = t.id ?? t.hashCode;
+                      final open = _openMusic.contains(key);
+                      // shown 是新→旧，所以组里最后一句最早
+                      final from = group.last.time.substring(0, 5);
+                      final to = group.first.time.substring(0, 5);
+                      content = Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          InkWell(
+                            onTap: () => setState(() {
+                              if (!_openMusic.remove(key)) _openMusic.add(key);
+                            }),
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                              child: Row(
+                                children: [
+                                  SizedBox(
+                                    width: 60,
+                                    child: Text(to, style: pal.typeStyle(size: 11)),
+                                  ),
+                                  if (primaryBlobForLine(t) case final blob?)
+                                    Padding(
+                                      padding: const EdgeInsets.only(right: 6),
+                                      child: BlobmojiIcon(blob, size: 17),
+                                    ),
+                                  Expanded(
+                                    child: Text(
+                                      '音乐 $from–$to · ${group.length} 句',
+                                      style: pal.serifStyle(size: 14, color: pal.muted),
+                                    ),
+                                  ),
+                                  Icon(
+                                    open ? Icons.expand_less : Icons.expand_more,
+                                    size: 20,
+                                    color: pal.muted,
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                          if (open) ...group.map(lineRow),
+                        ],
+                      );
+                    }
+                    if (dayHeader == null) return content;
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [dayHeader, content],
+                    );
                   },
                 ),
         ),
       ],
+    );
+  }
+
+  Widget _transcriptDayHeader(String day, PaperPalette pal) {
+    final now = DateTime.now();
+    final label = day == todayYmd(now)
+        ? '今天'
+        : day == todayYmd(now.subtract(const Duration(days: 1)))
+        ? '昨天'
+        : '${int.parse(day.substring(5, 7))}月${int.parse(day.substring(8, 10))}日';
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, 4),
+      child: Row(
+        children: [
+          Text(label, style: pal.typeStyle(size: 12, color: pal.accent)),
+          const SizedBox(width: 8),
+          Expanded(child: Divider(color: pal.line, height: 1)),
+        ],
+      ),
+    );
+  }
+
+  /// 列表最底下：滑到这里就自动往前再取一页；到头了就说一声。
+  Widget _transcriptFooter(PendantController c, PaperPalette pal) {
+    if (!c.trViewEnd && !c.trViewLoading) {
+      scheduleMicrotask(c.loadOlderTranscripts);
+    }
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 16),
+      child: Center(
+        child: c.trViewEnd
+            ? Text('再往前就没有了', style: pal.typeStyle(size: 11))
+            : SizedBox(
+                width: 18,
+                height: 18,
+                child: CircularProgressIndicator(strokeWidth: 2, color: pal.accent),
+              ),
+      ),
     );
   }
 
@@ -1432,6 +1704,8 @@ class _HomeScreenState extends State<HomeScreen> {
     required Widget body,
     required VoidCallback onEdit,
     required VoidCallback onDelete,
+    VoidCallback? onArchive,
+    String archiveLabel = '归档',
     double leadWidth = 22,
   }) {
     final expanded = _expandedItem == item.id;
@@ -1518,6 +1792,19 @@ class _HomeScreenState extends State<HomeScreen> {
                             children: [
                               _actionButton(delete: false, onPressed: edit),
                               const SizedBox(width: 4),
+                              if (onArchive != null) ...[
+                                _actionButton(
+                                  delete: false,
+                                  label: archiveLabel,
+                                  icon: Icons.inventory_2_outlined,
+                                  middle: true,
+                                  onPressed: () {
+                                    _closeActions();
+                                    onArchive();
+                                  },
+                                ),
+                                const SizedBox(width: 4),
+                              ],
                               _actionButton(
                                 delete: true,
                                 onPressed: () {
@@ -1541,6 +1828,9 @@ class _HomeScreenState extends State<HomeScreen> {
   Widget _actionButton({
     required bool delete,
     required VoidCallback onPressed,
+    String? label,
+    IconData? icon,
+    bool middle = false,
   }) {
     final colors = Theme.of(context).colorScheme;
     const outer = Radius.circular(24);
@@ -1558,18 +1848,18 @@ class _HomeScreenState extends State<HomeScreen> {
               : colors.onSecondaryContainer,
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.horizontal(
-              left: delete ? inner : outer,
+              left: delete || middle ? inner : outer,
               right: delete ? outer : inner,
             ),
           ),
         ),
         onPressed: onPressed,
         icon: Icon(
-          delete ? Icons.delete_rounded : Icons.edit_rounded,
+          icon ?? (delete ? Icons.delete_rounded : Icons.edit_rounded),
           size: 20,
         ),
         label: Text(
-          delete ? '删除' : '编辑',
+          label ?? (delete ? '删除' : '编辑'),
           style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 15),
         ),
       ),
@@ -1630,145 +1920,153 @@ class _HomeScreenState extends State<HomeScreen> {
     ),
   );
 
-  // ---------------- Bottom Strip 1: Voiceprint ----------------
-  Widget _buildVoiceprintStrip(PendantController c, PaperPalette pal) {
-    String status;
-    if (c.enrollStatusText != null) {
-      status = c.enrollStatusText!;
-    } else if (!c.settings.voiceCheckEnabled) {
-      status = '声纹比对：关闭（谁说都算）';
-    } else if (!c.speakerModelAvailable) {
-      status = '声纹：未安装 CAM++ 模型';
-    } else if (c.voiceEnrolled) {
-      status = '声纹：已录入 ✓（只认你）';
-    } else {
-      status = '声纹：未录入（谁说都算）';
-    }
-
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-      decoration: BoxDecoration(
-        border: Border(top: BorderSide(color: pal.line, width: 1)),
-      ),
-      child: Row(
-        children: [
-          Expanded(
-            child: Text(
-              status,
-              style: pal.typeStyle(size: 11.5, letterSpacing: 0.3),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-            ),
-          ),
-          const SizedBox(width: 8),
-          if (c.settings.voiceCheckEnabled)
-            HairlineButton(
-              label: c.voiceEnrolled ? '重新录入' : '录入我的声音',
-              palette: pal,
-              compact: true,
-              onPressed: c.enrollingVoice ? null : c.startVoiceEnroll,
-            ),
-        ],
-      ),
-    );
-  }
-
-  // ---------------- Bottom Strip 2: Collapsible Fidget Slider Drawer ----------------
-  Widget _buildSlideDrawer(PendantController c, PaperPalette pal) {
-    return StatefulBuilder(
-      builder: (context, update) {
-        final td = c.slideToday;
-        final parts = <String>[];
-        if (td.slide > 0) parts.add('推 ${td.slide}');
-        if (td.spin > 0) parts.add('旋 ${td.spin}');
-        if (td.slideQuiet > 0) parts.add('轻推 ${td.slideQuiet}');
-        final sub = parts.isNotEmpty ? '（${parts.join(' / ')}）' : '';
-        final summary = '今日推牌 ${td.total} 下$sub · 六轴+声音融合';
-
-        return Container(
-          width: double.infinity,
-          padding: const EdgeInsets.fromLTRB(16, 8, 16, 10),
-          decoration: BoxDecoration(
-            border: Border(top: BorderSide(color: pal.line, width: 1)),
-          ),
+  void _showSpeakerCorrectionSheet(TranscriptLine t, PaperPalette pal) {
+    final c = widget.controller;
+    final hasWav = t.audioPath != null && File(t.audioPath!).existsSync();
+    final scoreText = t.score == null
+        ? '未打分（短句/按键）'
+        : '声纹得分 ${t.score!.toStringAsFixed(2)} · 当前门槛 ${c.settings.speakerThreshold.toStringAsFixed(2)}';
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: pal.paper,
+      showDragHandle: true,
+      // 超长段落也要能看到下面的按钮：面板可以变高、整体可滚动，原文框限高
+      isScrollControlled: true,
+      builder: (ctx) => SafeArea(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(18, 4, 18, 20),
           child: Column(
+            mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              GestureDetector(
-                onTap: () => update(() => _slideDrawerOpen = !_slideDrawerOpen),
-                behavior: HitTestBehavior.opaque,
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 2),
-                  child: Row(
-                    children: [
-                      Icon(
-                        _slideDrawerOpen
-                            ? Icons.expand_less_rounded
-                            : Icons.expand_more_rounded,
-                        color: pal.accent,
-                      ),
-                      Expanded(
-                        child: Text(summary, style: pal.typeStyle(size: 12)),
-                      ),
-                    ],
-                  ),
+              Text(
+                '说话人标记：${t.me ? '我' : '别人'}',
+                style: pal.headStyle(size: 17),
+              ),
+              const SizedBox(height: 4),
+              Text(scoreText, style: pal.typeStyle(size: 11.5, color: pal.muted)),
+              const SizedBox(height: 8),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(11),
+                decoration: BoxDecoration(
+                  color: pal.card,
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: pal.line),
+                ),
+                constraints: const BoxConstraints(maxHeight: 150),
+                child: SingleChildScrollView(
+                  child: Text(t.text, style: pal.serifStyle(size: 14)),
                 ),
               ),
-              if (_slideDrawerOpen) ...[
-                const SizedBox(height: 8),
-                Wrap(
-                  spacing: 6,
-                  runSpacing: 6,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  children: [
-                    Text(c.slideMetaText, style: pal.typeStyle(size: 11)),
-                    HairlineButton(
-                      label: '录入推/旋牌 15s',
-                      palette: pal,
-                      compact: true,
-                      onPressed: c.slideCalibrating
-                          ? null
-                          : () => c.startSlideCalibration('pos'),
-                    ),
-                    HairlineButton(
-                      label: '录入干扰 15s',
-                      palette: pal,
-                      secondary: true,
-                      compact: true,
-                      onPressed: c.slideCalibrating
-                          ? null
-                          : () => c.startSlideCalibration('neg'),
-                    ),
-                    HairlineButton(
-                      label: '重置',
-                      palette: pal,
-                      secondary: true,
-                      compact: true,
-                      onPressed: c.slideCalibrating ? null : c.resetSlideModel,
-                    ),
-                  ],
-                ),
-                if (c.slideLiveText.isNotEmpty) ...[
-                  const SizedBox(height: 6),
-                  Text(c.slideLiveText, style: pal.typeStyle(size: 10.5)),
-                ],
-                const SizedBox(height: 6),
-                if (c.slideDays.isEmpty)
-                  Text('${todayYmd()} · 0 下', style: pal.typeStyle(size: 11))
-                else
-                  ...c.slideDays.entries
-                      .take(5)
-                      .map(
-                        (e) => Text(
-                          '${e.key} · ${e.value} 下',
-                          style: pal.typeStyle(size: 11, height: 1.55),
-                        ),
+              const SizedBox(height: 14),
+              Text('语气（自动识别，认错了可以改）', style: pal.typeStyle(size: 11.5, color: pal.muted)),
+              const SizedBox(height: 6),
+              ToneChoices(
+                current: t.emotion,
+                singing: t.event == 'Singing' || t.event == 'BGM',
+                onPick: (emo) async {
+                  Navigator.pop(ctx);
+                  await c.correctTranscriptEmotion(t, emo);
+                  if (mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(
+                        content: Text(emo == kSingingChoice
+                            ? '已标成在唱歌，不再算语气'
+                            : emo == 'NEUTRAL'
+                            ? '已去掉语气标记'
+                            : '语气已改为「${kEmotionBlobs[emo]!.label}」'),
+                        duration: const Duration(seconds: 2),
                       ),
-              ],
+                    );
+                  }
+                },
+              ),
+              const SizedBox(height: 14),
+              Text('说话人', style: pal.typeStyle(size: 11.5, color: pal.muted)),
+              const SizedBox(height: 6),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  if (!t.me) ...[
+                    HairlineButton(
+                      label: hasWav ? '其实是我（并强化声纹）' : '其实是我',
+                      palette: pal,
+                      filled: true,
+                      compact: true,
+                      onPressed: () async {
+                        Navigator.pop(ctx);
+                        await c.correctTranscriptSpeaker(
+                          t,
+                          isMe: true,
+                          reinforceVoiceprint: hasWav,
+                        );
+                        if (mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                              content: Text(hasWav ? '已改标为「我」并加入声纹模板' : '已改标为「我」'),
+                              duration: const Duration(seconds: 2),
+                            ),
+                          );
+                        }
+                      },
+                    ),
+                    if (hasWav)
+                      HairlineButton(
+                        label: '仅改标为「我」',
+                        palette: pal,
+                        secondary: true,
+                        compact: true,
+                        onPressed: () async {
+                          Navigator.pop(ctx);
+                          await c.correctTranscriptSpeaker(
+                            t,
+                            isMe: true,
+                            reinforceVoiceprint: false,
+                          );
+                        },
+                      ),
+                  ] else ...[
+                    HairlineButton(
+                      label: '其实不是我（改为别人）',
+                      palette: pal,
+                      secondary: true,
+                      compact: true,
+                      onPressed: () async {
+                        Navigator.pop(ctx);
+                        await c.correctTranscriptSpeaker(t, isMe: false);
+                        if (mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                              content: Text(hasWav ? '已改标为「别人」，这句的原声已删除' : '已改标为「别人」'),
+                              duration: const Duration(seconds: 2),
+                            ),
+                          );
+                        }
+                      },
+                    ),
+                    if (hasWav && c.speakerModelAvailable)
+                      HairlineButton(
+                        label: '把这句原声加入声纹模板',
+                        palette: pal,
+                        compact: true,
+                        onPressed: () async {
+                          Navigator.pop(ctx);
+                          await c.correctTranscriptSpeaker(
+                            t,
+                            isMe: true,
+                            reinforceVoiceprint: true,
+                          );
+                        },
+                      ),
+                  ],
+                ],
+              ),
             ],
           ),
-        );
-      },
+        ),
+      ),
     );
   }
 }

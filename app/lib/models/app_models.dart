@@ -37,6 +37,13 @@ String nowHms([DateTime? dt]) {
       '${d.second.toString().padLeft(2, '0')}';
 }
 
+class TrashedItem {
+  const TrashedItem({required this.trashId, required this.deletedAt, required this.item});
+  final int trashId;
+  final String deletedAt;
+  final RingItem item;
+}
+
 class RingItem {
   RingItem({
     required this.id,
@@ -225,6 +232,32 @@ class TranscriptLine {
         'event': event,
       };
 
+  TranscriptLine copyWith({
+    String? text,
+    bool? me,
+    String? audioPath,
+    bool clearAudio = false,
+    String? emotion,
+    String? event,
+    bool setEvent = false,
+  }) =>
+      TranscriptLine(
+        id: id,
+        day: day,
+        time: time,
+        text: text ?? this.text,
+        score: score,
+        me: me ?? this.me,
+        dropReason: dropReason,
+        wake: wake,
+        cont: cont,
+        ptt: ptt,
+        secs: secs,
+        audioPath: clearAudio ? null : (audioPath ?? this.audioPath),
+        emotion: emotion ?? this.emotion,
+        event: setEvent ? event : this.event,
+      );
+
   factory TranscriptLine.fromRow(Map<String, dynamic> r) => TranscriptLine(
         id: (r['id'] as num?)?.toInt(),
         day: r['day'] as String? ?? todayYmd(),
@@ -240,6 +273,61 @@ class TranscriptLine {
         audioPath: r['audio_path'] as String?,
         emotion: r['emotion'] as String?,
         event: r['event'] as String?,
+      );
+}
+
+/// 转写页的过滤：speaker 是 'all' | 'me' | 'others'；lite（省流版）去掉被丢弃的和只有语气词的。
+bool transcriptVisible(TranscriptLine t, {required String speaker, required bool lite}) {
+  if (lite) {
+    if (t.dropReason != null && t.dropReason!.isNotEmpty) return false;
+    final stripped = t.text.replaceAll(RegExp(r'[\s，。！？、,.!?…~嗯啊哦呃额哈呀吧呢嘛唉诶欸]'), '');
+    if (stripped.length < 3) return false;
+  }
+  if (speaker == 'me') return t.me && t.dropReason == null;
+  if (speaker == 'others') return !t.me && t.dropReason == null;
+  return true;
+}
+
+class PendingCompletion {
+  PendingCompletion({
+    required this.id,
+    required this.taskId,
+    required this.logId,
+    required this.said,
+    required this.logText,
+    required this.at,
+    required this.createdAtMs,
+  });
+
+  final String id;
+  final int taskId;
+  final int logId;
+  final String said;
+  final String logText;
+  final String at; // YYYY-MM-DD HH:MM (real utterance timestamp!)
+  final int createdAtMs;
+
+  String get day => at.length >= 10 ? at.substring(0, 10) : todayYmd();
+  String get hhmm => at.length >= 16 ? at.substring(11, 16) : at;
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'taskId': taskId,
+        'logId': logId,
+        'said': said,
+        'logText': logText,
+        'at': at,
+        'createdAtMs': createdAtMs,
+      };
+
+  factory PendingCompletion.fromJson(Map<String, dynamic> m) => PendingCompletion(
+        id: m['id'] as String? ?? '',
+        taskId: (m['taskId'] as num?)?.toInt() ?? 0,
+        logId: (m['logId'] as num?)?.toInt() ?? 0,
+        said: m['said'] as String? ?? '',
+        logText: m['logText'] as String? ?? '',
+        at: m['at'] as String? ?? nowStamp(),
+        createdAtMs: (m['createdAtMs'] as num?)?.toInt() ?? 0,
       );
 }
 
@@ -358,6 +446,36 @@ const List<LlmPreset> kLlmPresets = [
   ),
 ];
 
+const String kDefaultWakeWords = '帮我记一下';
+const double kDefaultSpeakerThreshold = 0.38;
+
+/// Validates API endpoint transport security:
+/// - `'aicore'` (on-device) and empty string are always allowed
+/// - `https://` (TLS) is always allowed
+/// - `http://` is allowed ONLY for loopback or private LAN hosts (127.0.0.1 / localhost / 10.* / 192.168.* / 172.16-31.*)
+bool isSafeApiUrl(String rawUrl) {
+  final s = rawUrl.trim();
+  if (s.isEmpty || s.toLowerCase() == 'aicore') return true;
+  final uri = Uri.tryParse(s);
+  if (uri == null || !uri.hasScheme || uri.host.isEmpty) return false;
+  final scheme = uri.scheme.toLowerCase();
+  if (scheme == 'https') return true;
+  if (scheme != 'http') return false;
+  return isPrivateOrLocalHost(uri.host);
+}
+
+bool isPrivateOrLocalHost(String host) {
+  final h = host.toLowerCase();
+  if (h == 'localhost' || h == '127.0.0.1' || h == '::1') return true;
+  if (h.startsWith('10.') || h.startsWith('192.168.')) return true;
+  final m172 = RegExp(r'^172\.(\d+)\.').firstMatch(h);
+  if (m172 != null) {
+    final second = int.tryParse(m172.group(1)!) ?? -1;
+    if (second >= 16 && second <= 31) return true;
+  }
+  return false;
+}
+
 class AppSettings {
   const AppSettings({
     this.apiBaseUrl = 'https://api.deepseek.com/v1',
@@ -366,10 +484,14 @@ class AppSettings {
     this.passiveEnabled = true,
     this.notifyEnabled = true,
     this.voiceCheckEnabled = true,
+    this.speakerThreshold = kDefaultSpeakerThreshold,
+    this.wakeWords = kDefaultWakeWords,
     this.trLite = false,
-    this.trMine = false,
+    this.trSpeaker = 'all', // 'all' | 'me' | 'others'
     this.keepAudio = false,
     this.keepAudioDays = 3,
+    this.complianceAck = true,
+    this.imuCounting = false,
   });
 
   final String apiBaseUrl;
@@ -378,18 +500,38 @@ class AppSettings {
   final bool passiveEnabled;
   final bool notifyEnabled;
   final bool voiceCheckEnabled;
+  /// 声纹相似度门槛（0.24 ~ 0.58，ERes2Net 推荐 0.38）
+  final double speakerThreshold;
+  /// 逗号分隔的唤醒词列表（如「帮我记一下, 小鱼干」）
+  final String wakeWords;
   final bool trLite;
-  final bool trMine;
-  /// 把每句转写对应的原始录音存成 wav，转写页可以点开听；超过 keepAudioDays 天自动删
+  /// 转写/搜索默认说话人过滤：'all' | 'me' | 'others'
+  final String trSpeaker;
+  /// 把每句符合声纹的机主原始录音存成 wav，转写页可以点开听；超过 keepAudioDays 天自动删
   final bool keepAudio;
   final int keepAudioDays;
+  /// 用户是否已阅读并确认一次性的隐私与合法使用告知
+  final bool complianceAck;
+  /// 推牌计数用六轴（实验，费电）。默认关：吊坠里六轴休眠，只用声音计数。
+  final bool imuCounting;
 
-  bool get isLocalUrl =>
-      apiBaseUrl.contains('localhost') ||
-      apiBaseUrl.contains('127.0.0.1') ||
-      apiBaseUrl.contains('192.168.') ||
-      apiBaseUrl.contains('10.0.') ||
-      apiBaseUrl.contains('172.16.');
+  bool get trMine => trSpeaker == 'me';
+
+  List<String> get wakeWordList => wakeWords
+      .split(RegExp(r'[,，、;\n；]+'))
+      .map((e) => e.trim())
+      .where((e) => e.isNotEmpty)
+      .toList();
+
+  String get primaryWakeWord {
+    final list = wakeWordList;
+    return list.isEmpty ? kDefaultWakeWords : list.first;
+  }
+
+  bool get isLocalUrl {
+    final uri = Uri.tryParse(apiBaseUrl.trim());
+    return uri != null && uri.host.isNotEmpty && isPrivateOrLocalHost(uri.host);
+  }
 
   /// API 地址填 "aicore" = 用手机自带的 AI Core（Gemini Nano），不要 Key 和模型名
   bool get isAiCore => apiBaseUrl.trim().toLowerCase() == 'aicore';
@@ -398,6 +540,7 @@ class AppSettings {
       isAiCore ||
       networkEnabled &&
       apiBaseUrl.trim().isNotEmpty &&
+      isSafeApiUrl(apiBaseUrl) &&
       apiModel.trim().isNotEmpty &&
       (isLocalUrl || apiKey.trim().isNotEmpty);
 
@@ -416,10 +559,15 @@ class AppSettings {
     bool? passiveEnabled,
     bool? notifyEnabled,
     bool? voiceCheckEnabled,
+    double? speakerThreshold,
+    String? wakeWords,
     bool? trLite,
+    String? trSpeaker,
     bool? trMine,
     bool? keepAudio,
     int? keepAudioDays,
+    bool? complianceAck,
+    bool? imuCounting,
   }) =>
       AppSettings(
         apiBaseUrl: apiBaseUrl ?? this.apiBaseUrl,
@@ -428,9 +576,13 @@ class AppSettings {
         passiveEnabled: passiveEnabled ?? this.passiveEnabled,
         notifyEnabled: notifyEnabled ?? this.notifyEnabled,
         voiceCheckEnabled: voiceCheckEnabled ?? this.voiceCheckEnabled,
+        speakerThreshold: (speakerThreshold ?? this.speakerThreshold).clamp(0.22, 0.62).toDouble(),
+        wakeWords: wakeWords ?? this.wakeWords,
         trLite: trLite ?? this.trLite,
-        trMine: trMine ?? this.trMine,
+        trSpeaker: trSpeaker ?? (trMine != null ? (trMine ? 'me' : 'all') : this.trSpeaker),
         keepAudio: keepAudio ?? this.keepAudio,
         keepAudioDays: keepAudioDays ?? this.keepAudioDays,
+        complianceAck: complianceAck ?? this.complianceAck,
+        imuCounting: imuCounting ?? this.imuCounting,
       );
 }

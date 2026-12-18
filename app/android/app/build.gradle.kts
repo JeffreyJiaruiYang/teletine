@@ -29,6 +29,13 @@ android {
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode
         versionName = flutter.versionName
+
+        // 并存测试：flutter build apk --android-project-arg=appIdSuffix=.v2
+        // 会装成独立的应用（独立数据、独立通知图标缓存），名字后面带上后缀。
+        val idSuffix = (project.findProperty("appIdSuffix") as? String).orEmpty()
+        if (idSuffix.isNotEmpty()) applicationIdSuffix = idSuffix
+        manifestPlaceholders["appLabel"] =
+            if (idSuffix.isEmpty()) "Teletine" else "Teletine ${idSuffix.trimStart('.')}"
     }
 
     buildTypes {

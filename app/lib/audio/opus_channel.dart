@@ -4,7 +4,7 @@ import 'package:opus_codec/opus_codec.dart' as opus_loader;
 import 'package:opus_codec_dart/opus_codec_dart.dart';
 
 /// Direct native C libopus 1.5.2 decoder via FFI (`opus_codec` + `opus_codec_dart`).
-/// Decodes raw Omi BLE Opus frames (16 kHz mono, 10 ms per frame) straight into 16 kHz Int16 PCM.
+/// Decodes 10 ms legacy and 20 ms TB2 Opus frames into 16 kHz mono PCM.
 class OpusDecoderChannel {
   static bool _libInitialized = false;
   SimpleOpusDecoder? _decoder;

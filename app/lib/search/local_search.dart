@@ -1,7 +1,6 @@
 import 'dart:convert';
 
-import 'package:flutter/services.dart';
-
+import '../llm/local_llm.dart';
 import '../models/app_models.dart';
 import '../storage/local_db.dart';
 
@@ -90,9 +89,10 @@ abstract interface class QueryExpander {
   Future<List<String>> expand(String query);
 }
 
+/// 用端侧小模型扩展搜索词。默认 AI Core，将来可换成 Qwen / 苹果本地模型。
 class CoreExpander implements QueryExpander {
-  const CoreExpander();
-  static const _channel = MethodChannel('teletine/aicore');
+  const CoreExpander({this.llm = const AiCoreLlm()});
+  final LocalLlm llm;
 
   static List<String> parse(String output, String original) {
     final a = output.indexOf('['), b = output.lastIndexOf(']');
@@ -121,27 +121,33 @@ class CoreExpander implements QueryExpander {
 
   @override
   Future<List<String>> expand(String query) async {
-    final status = await _channel
-        .invokeMethod<String>('status')
-        .timeout(const Duration(seconds: 6));
+    final status = await llm.status();
     if (status != 'available') throw StateError('unavailable');
-    final answer = await _channel
-        .invokeMethod<String>('generate', {
-          'prompt':
-              '为本地全文检索提取关键词。仅输出 JSON 字符串数组，包含原句中的核心名词、同义词或口语别称，最多5个词。不要回答问题。示例：上次说要买的手套呢 → ["手套","手套子","护手套"]。查询：' +
-              jsonEncode(query),
-          'temperature': 0.0,
-        })
-        .timeout(const Duration(seconds: 20));
-    return parse(answer ?? '', query);
+    final answer = await llm.generate(
+      '为本地全文检索提取关键词。仅输出 JSON 字符串数组，包含原句中的核心名词、同义词或口语别称，最多5个词。不要回答问题。示例：上次说要买的手套呢 → ["手套","手套子","护手套"]。查询：' +
+          jsonEncode(query),
+      temperature: 0.0,
+      json: true,
+      timeout: const Duration(seconds: 20),
+    );
+    return parse(answer, query);
   }
 }
 
 class RecallHit {
-  const RecallHit(this.kind, this.stamp, this.body, this.rank, {this.id});
+  const RecallHit(
+    this.kind,
+    this.stamp,
+    this.body,
+    this.rank, {
+    this.id,
+    this.isMe,
+  });
   final String kind, stamp, body;
   final int rank;
   final int? id;
+  /// For transcript/sound hits: true = 我, false = 别人, null = structured item/diary
+  final bool? isMe;
   String get source => kKindLabels[kind] ?? kind;
 }
 
@@ -178,9 +184,16 @@ class LocalSearch {
     List<String> extra, {
     required int limit,
     bool mine = false,
+    String? speaker, // 'all' | 'me' | 'others'
     bool Function()? cancelled,
   }) async {
     if (q.tokens.isEmpty && (q.words.isNotEmpty || q.start == null)) return [];
+    final effSpeaker = speaker ?? (mine ? 'me' : 'all');
+    final spkSql = switch (effSpeaker) {
+      'me' => 'me = 1',
+      'others' => 'me = 0',
+      _ => '1',
+    };
     final db = await store.db;
     final hits = <RecallHit>[];
     final terms = q.terms(extra);
@@ -205,9 +218,9 @@ class LocalSearch {
       final keys = List.filled(soundKeys.length, '?').join(',');
       final sounds = await db.rawQuery(
         '''
-        SELECT day,time,event FROM transcripts
+        SELECT day,time,event,me FROM transcripts
         WHERE event IN ($keys) AND $soundVisible AND ${range("day")}
-        AND ${mine ? "me = 1" : "1"}
+        AND $spkSql
         ORDER BY day DESC,time DESC,id DESC LIMIT ?''',
         [...soundKeys, ...dates, limit],
       );
@@ -222,6 +235,7 @@ class LocalSearch {
             '${sound["day"]} ${sound["time"]}',
             label,
             exact ? 4 : 1,
+            isMe: (sound['me'] as num? ?? 1) != 0,
           ),
         );
       }
@@ -234,8 +248,8 @@ class LocalSearch {
       WHEN ${matches("text", " OR ", parts.length)} THEN 2 ELSE 1 END''';
     final rows = await db.rawQuery(
       '''
-      SELECT id,day,time,text,$order AS relevance FROM transcripts
-      WHERE $visible AND ${mine ? "me = 1" : "1"} AND ${range("day")} AND text != ''
+      SELECT id,day,time,text,me,$order AS relevance FROM transcripts
+      WHERE $visible AND $spkSql AND ${range("day")} AND text != ''
       AND (${terms.isEmpty ? "1" : matches("text", " OR ", terms.length)})
       ORDER BY relevance DESC,day DESC,time DESC,id DESC LIMIT ?''',
       [
@@ -253,6 +267,7 @@ class LocalSearch {
           r['text'] as String,
           r['relevance'] as int,
           id: r['id'] as int,
+          isMe: (r['me'] as num? ?? 1) != 0,
         ),
       );
     }
@@ -262,46 +277,50 @@ class LocalSearch {
       if (score > 0) hits.add(RecallHit(kind, stamp, body, score));
     }
 
-    for (final diary in [false, true]) {
-      final table = diary ? 'day_cache' : 'items';
-      final fields = diary ? 'day,payload' : 'time,kind,text,said';
-      final date = diary ? 'day' : 'substr(time,1,10)';
-      final body = diary ? 'payload' : "(text || ' ' || said)";
-      final where = terms.isEmpty ? '1' : matches(body, ' OR ', terms.length);
-      int? cursor;
-      while (true) {
-        if (cancelled?.call() ?? false) return [];
-        final page = await db.rawQuery(
-          'SELECT rowid AS rid,$fields FROM $table WHERE ' +
-              range(date) +
-              ' AND ($where) ' +
-              (cursor == null ? '' : 'AND rowid < ? ') +
-              'ORDER BY rowid DESC LIMIT 100',
-          [...dates, ...terms, ?cursor],
-        );
-        for (final r in page) {
-          try {
-            if (diary) {
-              for (final s in diaryTexts(r['payload'] as String).toSet()) {
-                collect('日历摘要', r['day'] as String, s);
-              }
-            } else {
-              final stamp = r['time'] as String;
-              final text = r['text'] as String;
-              collect(r['kind'] as String, stamp, text);
-              final said = jsonDecode(r['said'] as String);
-              if (said is List) {
-                for (final line in said.whereType<String>().toSet()) {
-                  if (line != text) collect('记录原话', stamp, line);
+    // Personal structured items & diary are always the wearer's own records;
+    // when filtering strictly for "others", search only transcripts/sounds.
+    if (effSpeaker != 'others') {
+      for (final diary in [false, true]) {
+        final table = diary ? 'day_cache' : 'items';
+        final fields = diary ? 'day,payload' : 'time,kind,text,said';
+        final date = diary ? 'day' : 'substr(time,1,10)';
+        final body = diary ? 'payload' : "(text || ' ' || said)";
+        final where = terms.isEmpty ? '1' : matches(body, ' OR ', terms.length);
+        int? cursor;
+        while (true) {
+          if (cancelled?.call() ?? false) return [];
+          final page = await db.rawQuery(
+            'SELECT rowid AS rid,$fields FROM $table WHERE ' +
+                range(date) +
+                ' AND ($where) ' +
+                (cursor == null ? '' : 'AND rowid < ? ') +
+                'ORDER BY rowid DESC LIMIT 100',
+            [...dates, ...terms, ?cursor],
+          );
+          for (final r in page) {
+            try {
+              if (diary) {
+                for (final s in diaryTexts(r['payload'] as String).toSet()) {
+                  collect('日历摘要', r['day'] as String, s);
+                }
+              } else {
+                final stamp = r['time'] as String;
+                final text = r['text'] as String;
+                collect(r['kind'] as String, stamp, text);
+                final said = jsonDecode(r['said'] as String);
+                if (said is List) {
+                  for (final line in said.whereType<String>().toSet()) {
+                    if (line != text) collect('记录原话', stamp, line);
+                  }
                 }
               }
+            } on FormatException {
+              continue;
             }
-          } on FormatException {
-            continue;
           }
+          if (page.length < 100) break;
+          cursor = page.last['rid'] as int;
         }
-        if (page.length < 100) break;
-        cursor = page.last['rid'] as int;
       }
     }
     hits.sort(
@@ -312,12 +331,22 @@ class LocalSearch {
     return hits.take(limit).toList();
   }
 
-  Future<List<RecallHit>> context(RecallHit hit, bool mine) async {
+  Future<List<RecallHit>> context(
+    RecallHit hit,
+    bool mine, {
+    String? speaker,
+  }) async {
     final db = await store.db;
     final day = hit.stamp.split(' ').first;
+    final effSpeaker = speaker ?? (mine ? 'me' : 'all');
+    final spkFilter = switch (effSpeaker) {
+      'me' => 'me=1 AND ',
+      'others' => 'me=0 AND ',
+      _ => '',
+    };
     final rows = await db.rawQuery(
-      "SELECT id,time,text FROM transcripts WHERE day=? AND $visible AND " +
-          (mine ? "me=1 AND " : "") +
+      "SELECT id,time,text,me FROM transcripts WHERE day=? AND $visible AND " +
+          spkFilter +
           "id BETWEEN ? AND ? AND abs(strftime('%s',time)-strftime('%s',?))<=300 ORDER BY id",
       [day, hit.id! - 2, hit.id! + 2, hit.stamp.split(' ').last],
     );
@@ -329,6 +358,7 @@ class LocalSearch {
             r['text'] as String,
             0,
             id: r['id'] as int,
+            isMe: (r['me'] as num? ?? 1) != 0,
           ),
         )
         .toList();

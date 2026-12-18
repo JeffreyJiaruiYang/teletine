@@ -56,9 +56,15 @@ class _TranscriptPageState extends State<TranscriptPage> {
   Widget build(BuildContext context) {
     final pal = PaperPalette.of(context);
     final c = widget.controller;
-    final lite = c.settings.trLite, mine = c.settings.trMine;
+    final lite = c.settings.trLite;
+    final spk = c.settings.trSpeaker;
     final shown = c.transcripts
-        .where((t) => (!lite || _meaningful(t)) && (!mine || (t.me && t.dropReason == null)))
+        .where((t) {
+          if (lite && !_meaningful(t)) return false;
+          if (spk == 'me') return t.me && t.dropReason == null;
+          if (spk == 'others') return !t.me && t.dropReason == null;
+          return true;
+        })
         .toList()
         .reversed
         .toList();
@@ -88,10 +94,14 @@ class _TranscriptPageState extends State<TranscriptPage> {
               padding: const EdgeInsets.fromLTRB(18, 0, 18, 8),
               child: Row(children: [
                 _toggle('省流版', lite, pal, () => c.updateSettings(c.settings.copyWith(trLite: !lite))),
-                const SizedBox(width: 8),
-                _toggle('只看自己', mine, pal, () => c.updateSettings(c.settings.copyWith(trMine: !mine))),
+                const SizedBox(width: 6),
+                for (final opt in const [('all', '全部'), ('me', '自己'), ('others', '别人')]) ...[
+                  _toggle(opt.$2, spk == opt.$1, pal,
+                      () => c.updateSettings(c.settings.copyWith(trSpeaker: opt.$1))),
+                  const SizedBox(width: 5),
+                ],
                 const Spacer(),
-                Text('${shown.length} / ${c.transcripts.length} 句', style: pal.typeStyle(size: 11.5)),
+                Text('${shown.length}/${c.transcripts.length}', style: pal.typeStyle(size: 11.5)),
               ]),
             ),
             Expanded(

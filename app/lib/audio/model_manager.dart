@@ -14,6 +14,8 @@ class ModelPaths {
     required this.senseVoiceModel,
     required this.senseVoiceTokens,
     this.speakerModel,
+    this.speakerModelKind,
+    this.diarizationModel,
     this.denoiserModel,
     this.audioTagModel,
     this.audioTagLabels,
@@ -23,9 +25,19 @@ class ModelPaths {
   final String senseVoiceModel;
   final String senseVoiceTokens;
   final String? speakerModel;
+  /// 'eres2net' | 'campplus' | null
+  final String? speakerModelKind;
+  /// Optional pyannote-segmentation-3-0 ONNX model for splitting multi-speaker turns
+  final String? diarizationModel;
   final String? denoiserModel;
   final String? audioTagModel;
   final String? audioTagLabels;
+
+  String get speakerModelLabel => switch (speakerModelKind) {
+        'eres2net' => 'ERes2Net',
+        'campplus' => 'CAM++',
+        _ => '未安装',
+      };
 
   bool get asrReady =>
       File(sileroVad).existsSync() &&
@@ -34,6 +46,9 @@ class ModelPaths {
 
   bool get speakerReady =>
       speakerModel != null && File(speakerModel!).existsSync();
+
+  bool get diarizationReady =>
+      diarizationModel != null && File(diarizationModel!).existsSync();
 }
 
 class ModelDownloadProgress {
@@ -50,6 +65,11 @@ class ModelDownloadProgress {
   double? get fraction =>
       totalBytes > 0 ? (receivedBytes / totalBytes).clamp(0.0, 1.0) : null;
 }
+
+/// 官方 SenseVoiceSmall（FunAudioLLM / iic/SenseVoiceSmall）的 sherpa-onnx int8 转换版。
+/// 不再使用 2025-09-09 的粤语微调版（ASLP-lab WSYue-ASR）。
+/// 目录名和旧版不同，老用户升级后会重新下载 / 推送官方版。
+const kSenseVoiceDir = 'sense-voice-official';
 
 class _ModelSpec {
   const _ModelSpec({
@@ -85,31 +105,41 @@ class ModelManager {
     ),
     _ModelSpec(
       label: 'SenseVoice 词表',
-      relPath: 'sense-voice/tokens.txt',
+      relPath: '$kSenseVoiceDir/tokens.txt',
       minBytes: 50 * 1024,
       urls: [
-        'https://hf-mirror.com/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2025-09-09/resolve/main/tokens.txt',
-        'https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2025-09-09/resolve/main/tokens.txt',
+        'https://hf-mirror.com/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/main/tokens.txt',
+        'https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/main/tokens.txt',
       ],
     ),
     _ModelSpec(
       label: 'SenseVoice 离线语音模型 (228 MB)',
-      relPath: 'sense-voice/model.int8.onnx',
+      relPath: '$kSenseVoiceDir/model.int8.onnx',
       minBytes: 100 * 1024 * 1024,
       urls: [
-        'https://hf-mirror.com/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2025-09-09/resolve/main/model.int8.onnx',
-        'https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2025-09-09/resolve/main/model.int8.onnx',
+        'https://hf-mirror.com/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/main/model.int8.onnx',
+        'https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/main/model.int8.onnx',
       ],
     ),
     _ModelSpec(
-      label: 'CAM++ 声纹模型 (28 MB)',
-      relPath: 'campplus_zh.onnx',
-      minBytes: 10 * 1024 * 1024,
+      label: 'ERes2Net 声纹模型 (38 MB)',
+      relPath: 'eres2net_base_zh.onnx',
+      minBytes: 20 * 1024 * 1024,
       optional: true,
       urls: [
-        'https://hf-mirror.com/csukuangfj/speaker-embedding-models/resolve/main/3dspeaker_speech_campplus_sv_zh-cn_16k-common.onnx',
-        'https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/3dspeaker_speech_campplus_sv_zh-cn_16k-common.onnx',
-        'https://huggingface.co/csukuangfj/speaker-embedding-models/resolve/main/3dspeaker_speech_campplus_sv_zh-cn_16k-common.onnx',
+        'https://hf-mirror.com/csukuangfj/speaker-embedding-models/resolve/main/3dspeaker_speech_eres2net_base_sv_zh-cn_3dspeaker_16k.onnx',
+        'https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/3dspeaker_speech_eres2net_base_sv_zh-cn_3dspeaker_16k.onnx',
+        'https://huggingface.co/csukuangfj/speaker-embedding-models/resolve/main/3dspeaker_speech_eres2net_base_sv_zh-cn_3dspeaker_16k.onnx',
+      ],
+    ),
+    _ModelSpec(
+      label: 'Pyannote 对话切割模型 (6 MB)',
+      relPath: 'pyannote-segmentation-3-0/model.onnx',
+      minBytes: 4 * 1024 * 1024,
+      optional: true,
+      urls: [
+        'https://hf-mirror.com/csukuangfj/sherpa-onnx-pyannote-segmentation-3-0/resolve/main/model.onnx',
+        'https://huggingface.co/csukuangfj/sherpa-onnx-pyannote-segmentation-3-0/resolve/main/model.onnx',
       ],
     ),
   ];
@@ -150,7 +180,31 @@ class ModelManager {
 
   Future<ModelPaths> resolvePaths() async {
     final dir = await _baseDir();
-    final spk = p.join(dir.path, 'campplus_zh.onnx');
+    // 旧版装的是粤语微调版（WSYue-ASR）放在 sense-voice/；官方版就位后清掉，省 228 MB
+    final official = File(p.join(dir.path, kSenseVoiceDir, 'model.int8.onnx'));
+    final legacy = Directory(p.join(dir.path, 'sense-voice'));
+    if (official.existsSync() &&
+        official.lengthSync() >= 100 * 1024 * 1024 &&
+        legacy.existsSync()) {
+      try {
+        legacy.deleteSync(recursive: true);
+      } catch (_) {}
+    }
+    final eres = File(p.join(dir.path, 'eres2net_base_zh.onnx'));
+    final camp = File(p.join(dir.path, 'campplus_zh.onnx'));
+    String? spkPath;
+    String? spkKind;
+    if (eres.existsSync() && eres.lengthSync() >= 20 * 1024 * 1024) {
+      spkPath = eres.path;
+      spkKind = 'eres2net';
+    } else if (camp.existsSync() && camp.lengthSync() >= 10 * 1024 * 1024) {
+      spkPath = camp.path;
+      spkKind = 'campplus';
+    }
+    final diar = File(p.join(dir.path, 'pyannote-segmentation-3-0', 'model.onnx'));
+    final diarPath = (diar.existsSync() && diar.lengthSync() >= 4 * 1024 * 1024)
+        ? diar.path
+        : null;
     final gtcrn = await ensureGtcrnModelFile(dir.path);
     final cedModel = await _ensureBundledAsset(
       'assets/models/ced-tiny/model.int8.onnx',
@@ -164,9 +218,11 @@ class ModelManager {
     );
     return ModelPaths(
       sileroVad: p.join(dir.path, 'silero_vad.onnx'),
-      senseVoiceModel: p.join(dir.path, 'sense-voice', 'model.int8.onnx'),
-      senseVoiceTokens: p.join(dir.path, 'sense-voice', 'tokens.txt'),
-      speakerModel: File(spk).existsSync() ? spk : null,
+      senseVoiceModel: p.join(dir.path, kSenseVoiceDir, 'model.int8.onnx'),
+      senseVoiceTokens: p.join(dir.path, kSenseVoiceDir, 'tokens.txt'),
+      speakerModel: spkPath,
+      speakerModelKind: spkKind,
+      diarizationModel: diarPath,
       denoiserModel: gtcrn,
       audioTagModel: cedModel,
       audioTagLabels: cedLabels,

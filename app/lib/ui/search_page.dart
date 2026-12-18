@@ -2,23 +2,31 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import '../ble/pendant_controller.dart';
 import '../search/local_search.dart';
 import '../storage/local_db.dart';
 import '../theme/paper_theme.dart';
 import 'companion.dart';
+import 'review_chat_page.dart';
 
 class SearchPage extends StatefulWidget {
   const SearchPage({
     super.key,
     required this.store,
     required this.palette,
+    this.controller,
     this.mine = false,
+    this.speaker,
     this.moment,
     this.expander = const CoreExpander(),
   });
   final LocalDb store;
   final PaperPalette palette;
+  /// Optional controller enabling the embedded "AI 对话" retrieval mode.
+  final PendantController? controller;
   final bool mine;
+  /// 'all' | 'me' | 'others'
+  final String? speaker;
   final Moment? moment;
   final QueryExpander expander;
   @override
@@ -32,6 +40,8 @@ class _SearchState extends State<SearchPage> {
   Timer? timer;
   int revision = 0, limit = 40, aiRevision = 0;
   bool loading = false, thinking = false, failed = false;
+  bool aiChatMode = false;
+  late String speaker; // 'all' | 'me' | 'others'
   String? period, notice;
   List<String> extra = [];
   List<RecallHit> hits = [];
@@ -40,6 +50,7 @@ class _SearchState extends State<SearchPage> {
   @override
   void initState() {
     super.initState();
+    speaker = widget.speaker ?? (widget.mine ? 'me' : 'all');
     final moment = widget.moment;
     if (moment != null) {
       input.text = moment.word;
@@ -84,7 +95,7 @@ class _SearchState extends State<SearchPage> {
           q,
           extra,
           limit: limit + 1,
-          mine: widget.mine,
+          speaker: speaker,
           cancelled: stale,
         );
         if (!stale())
@@ -163,7 +174,11 @@ class _SearchState extends State<SearchPage> {
     var rows = [hit];
     if (hit.id != null) {
       try {
-        final contextRows = await search.context(hit, widget.mine);
+        final contextRows = await search.context(
+          hit,
+          speaker == 'me',
+          speaker: speaker == 'me' ? 'me' : 'all',
+        );
         if (contextRows.any((r) => r.id == hit.id)) rows = contextRows;
       } catch (_) {
         /* The saved excerpt is still available. */
@@ -204,7 +219,10 @@ class _SearchState extends State<SearchPage> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(r.stamp, style: TextStyle(color: p.muted)),
+                      Text(
+                        '${r.stamp}${r.isMe == null ? '' : (r.isMe! ? '  ·  我' : '  ·  别人')}',
+                        style: TextStyle(color: p.muted),
+                      ),
                       const SizedBox(height: 6),
                       body(r.body, full: true),
                     ],
@@ -228,28 +246,30 @@ class _SearchState extends State<SearchPage> {
         foregroundColor: p.ink,
         scrolledUnderElevation: 0,
         titleSpacing: 0,
-        title: TextField(
-          controller: input,
-          autofocus: widget.moment == null,
-          autocorrect: false,
-          // Android 输入法需要候选词来完成拼音组字，单独禁用个性化学习。
-          keyboardType: TextInputType.text,
-          enableSuggestions: true,
-          enableIMEPersonalizedLearning: false,
-          maxLength: 96,
-          textInputAction: TextInputAction.search,
-          onChanged: (_) => refresh(edited: true),
-          onSubmitted: (_) => FocusScope.of(context).unfocus(),
-          style: TextStyle(fontSize: 18, color: p.ink),
-          decoration: InputDecoration(
-            hintText: '想找哪件事？',
-            hintStyle: TextStyle(color: p.muted),
-            counterText: '',
-            border: InputBorder.none,
-          ),
-        ),
+        title: aiChatMode
+            ? Text('AI 对话检索', style: p.headStyle(size: 19))
+            : TextField(
+                controller: input,
+                autofocus: widget.moment == null,
+                autocorrect: false,
+                // Android 输入法需要候选词来完成拼音组字，单独禁用个性化学习。
+                keyboardType: TextInputType.text,
+                enableSuggestions: true,
+                enableIMEPersonalizedLearning: false,
+                maxLength: 96,
+                textInputAction: TextInputAction.search,
+                onChanged: (_) => refresh(edited: true),
+                onSubmitted: (_) => FocusScope.of(context).unfocus(),
+                style: TextStyle(fontSize: 18, color: p.ink),
+                decoration: InputDecoration(
+                  hintText: '想找哪件事？',
+                  hintStyle: TextStyle(color: p.muted),
+                  counterText: '',
+                  border: InputBorder.none,
+                ),
+              ),
         actions: [
-          if (input.text.isNotEmpty)
+          if (!aiChatMode && input.text.isNotEmpty)
             IconButton(
               tooltip: '清空',
               onPressed: () {
@@ -258,9 +278,55 @@ class _SearchState extends State<SearchPage> {
               },
               icon: const Icon(Icons.close_rounded),
             ),
+          if (widget.controller != null)
+            Padding(
+              padding: const EdgeInsets.only(right: 10),
+              child: GestureDetector(
+                onTap: () {
+                  FocusScope.of(context).unfocus();
+                  setState(() => aiChatMode = !aiChatMode);
+                },
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                  decoration: BoxDecoration(
+                    color: aiChatMode ? p.ink : p.accentSoft,
+                    borderRadius: BorderRadius.circular(16),
+                    border: Border.all(
+                      color: aiChatMode ? p.ink : p.accent.withValues(alpha: 0.45),
+                    ),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        aiChatMode ? Icons.search_rounded : Icons.auto_awesome_rounded,
+                        size: 15,
+                        color: aiChatMode ? p.paper : p.accent,
+                      ),
+                      const SizedBox(width: 4),
+                      Text(
+                        aiChatMode ? '关键词搜' : 'AI 对话',
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w600,
+                          color: aiChatMode ? p.paper : p.ink,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
         ],
       ),
-      body: SafeArea(
+      body: aiChatMode && widget.controller != null
+          ? ReviewChatPage(
+              controller: widget.controller!,
+              embedded: true,
+              initialSpeaker: speaker,
+              initialQuery: input.text.trim().isEmpty ? null : input.text.trim(),
+            )
+          : SafeArea(
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -313,14 +379,54 @@ class _SearchState extends State<SearchPage> {
                 ],
               ),
             ),
-            if (notice != null || widget.mine)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 4, 16, 2),
+              child: Wrap(
+                spacing: 6,
+                runSpacing: 4,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  Text('说话人：', style: TextStyle(color: p.muted, fontSize: 12.5)),
+                  for (final opt in const [
+                    ('all', '全部'),
+                    ('me', '自己'),
+                    ('others', '别人'),
+                  ])
+                    ChoiceChip(
+                      visualDensity: VisualDensity.compact,
+                      label: Text(opt.$2),
+                      selected: speaker == opt.$1,
+                      selectedColor: p.accentSoft,
+                      side: BorderSide(
+                        color: speaker == opt.$1 ? p.accent : p.line,
+                      ),
+                      labelStyle: TextStyle(
+                        fontSize: 12.5,
+                        color: speaker == opt.$1 ? p.ink : p.muted,
+                        fontWeight: speaker == opt.$1
+                            ? FontWeight.w600
+                            : FontWeight.normal,
+                      ),
+                      onSelected: (_) {
+                        if (speaker == opt.$1) return;
+                        setState(() => speaker = opt.$1);
+                        refresh();
+                      },
+                    ),
+                ],
+              ),
+            ),
+            if (notice != null || speaker != 'all')
               Padding(
                 padding: const EdgeInsets.symmetric(
                   horizontal: 18,
                   vertical: 4,
                 ),
                 child: Text(
-                  notice ?? '转写仅查我的声音',
+                  notice ??
+                      (speaker == 'me'
+                          ? '当前仅查「自己」的声音与记录'
+                          : '当前仅查「别人」说的语音转写'),
                   style: TextStyle(color: p.muted, fontSize: 13),
                 ),
               ),
@@ -379,7 +485,7 @@ class _SearchState extends State<SearchPage> {
                       ],
                     )
                   : ListView.builder(
-                      key: ValueKey((input.text, period, extra)),
+                      key: ValueKey((input.text, period, speaker, extra)),
                       keyboardDismissBehavior:
                           ScrollViewKeyboardDismissBehavior.onDrag,
                       padding: const EdgeInsets.fromLTRB(14, 10, 14, 20),
@@ -409,6 +515,8 @@ class _SearchState extends State<SearchPage> {
                                     Text(
                                       [
                                         h.source,
+                                        if (h.isMe != null)
+                                          h.isMe! ? '我' : '别人',
                                         h.stamp,
                                         if (h.rank == 1 && extra.isNotEmpty)
                                           '扩展匹配',

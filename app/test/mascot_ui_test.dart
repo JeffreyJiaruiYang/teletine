@@ -142,7 +142,7 @@ void main() {
       final d = await OrganizerService(_CalendarDb()).loadDayVoice(todayYmd());
       expect(d.segments.single.lines.length, 1);
       final tags = groupVoiceTags(d.taggedLines);
-      expect(tags.singleWhere((g) => g.badge.key == 'BGM').lines.length, 2);
+      expect(tags.singleWhere((g) => g.badge.key == 'BGM').lines.length, 3); // 唱歌并入音乐
       expect(tags.singleWhere((g) => g.tone).badge.key, 'HAPPY');
       expect(tags.any((g) => g.badge.key == 'Crying'), isTrue);
       expect(groupVoiceTags([]), isEmpty);
@@ -199,7 +199,6 @@ void main() {
         );
       }
       for (var i = 0; i < companionPresets.length; i++) {
-        if (i == bingbingIndex) continue;
         expect(await FriendStyle(preset: i, name: '豆豆').save(), isTrue);
         companion.value = const FriendStyle();
         await FriendStyle.load();
@@ -209,23 +208,34 @@ void main() {
     },
   );
 
-  test('An existing cat survives upgrade but cannot be reactivated from the picker', () async {
+  test('饼饼 survives upgrade and can be picked again', () async {
     SharedPreferences.setMockInitialValues({
       'teletine.friend.v2': <String>['4', '豆豆'],
     });
     await FriendStyle.load();
     expect(companion.value.name, '豆豆');
     expect(companion.value.look.id, 'bingbing');
-    await const FriendStyle().save();
+    expect(await const FriendStyle(preset: 0, name: '小麦').save(), isTrue);
     await FriendStyle.load();
-    expect(await FriendStyle(preset: bingbingIndex).save(), isFalse);
+    expect(companion.value.preset, 0);
+    expect(await const FriendStyle(preset: bingbingIndex).save(), isTrue);
+    await FriendStyle.load();
+    expect(companion.value.look.id, 'bingbing');
+  });
+
+  test('New users start with 饼饼', () async {
+    SharedPreferences.setMockInitialValues({});
+    await FriendStyle.load();
+    expect(companion.value.preset, bingbingIndex);
+    expect(companion.value.name, '饼饼');
   });
 
   testWidgets('Choose the cat directly from discovery', (t) async {
-    SharedPreferences.setMockInitialValues({});
+    SharedPreferences.setMockInitialValues({
+      'teletine.friend.v2': <String>['0', '小麦'],
+    });
     await FriendStyle.load();
     expect(companion.value.preset, 0);
-    expect(await FriendStyle(preset: bingbingIndex).save(), isFalse);
     await t.pumpWidget(
       const MaterialApp(home: Scaffold(body: AboutTeletine())),
     );
@@ -260,7 +270,10 @@ void main() {
       }
       return null;
     });
-    SharedPreferences.setMockInitialValues({});
+    // 这个用例验证旧版主页的控件，沿用「选过小麦」的老用户
+    SharedPreferences.setMockInitialValues({
+      'teletine.friend.v2': <String>['0', '小麦'],
+    });
     await FriendStyle.load();
     const capture = bool.fromEnvironment('SCREENSHOTS');
     if (capture) {
@@ -370,9 +383,9 @@ void main() {
       await t.pump();
       await t.pump(const Duration(milliseconds: 450));
       await snap('calendar-$name');
-      expect(find.text('音乐 2'), findsOneWidget);
+      expect(find.text('音乐 / 唱歌 3'), findsOneWidget);
       if (name == 'cat') {
-        await t.tap(find.text('音乐 2'));
+        await t.tap(find.text('音乐 / 唱歌 3'));
         await t.pump();
         await snap('calendar-sound');
         expect(find.text('08:23:13'), findsOneWidget);
@@ -382,7 +395,7 @@ void main() {
         await t.tap(find.byTooltip('上一周'));
         await t.pump();
         await t.pump();
-        expect(find.text('音乐 2'), findsNothing);
+        expect(find.text('音乐 / 唱歌 3'), findsNothing);
         await t.tap(find.text('今天'));
         await t.pump();
         await t.pump();
@@ -446,17 +459,36 @@ void main() {
     await t.pump(const Duration(milliseconds: 400));
     expect(find.text('删除'), findsNothing);
     expect(find.text('小麦'), findsOneWidget);
-    expect(find.text('说「欧米欧米」'), findsOneWidget);
+    expect(find.text('说「帮我记一下」'), findsOneWidget);
     await checkBottomInset();
     for (var i = 0; i < c.waveHistory.length; i++) {
       final l = (i - 62).abs();
       c.waveHistory[i] = l < 16 ? (16 - l) * .007 : (i % 18) * .001;
     }
+    // 超长段落（比如视频旁白被认成我）也要能点到「其实不是我」
+    c.transcripts = [
+      ...c.transcripts,
+      TranscriptLine(day: todayYmd(), time: '20:01', text: '视频旁白${'今年国民经济总体回升向好，' * 40}', me: true),
+    ];
+    c.setTab('said');
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 400));
+    await t.tap(find.textContaining('视频旁白').last);
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 500));
+    final notMe = find.text('其实不是我（改为别人）');
+    await t.ensureVisible(notMe);
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 500));
+    expect(t.getRect(notMe).bottom, lessThanOrEqualTo(800));
+    Navigator.of(t.element(notMe)).pop();
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 500));
     c.heard = const HeardBanner(text: '录音中…', busy: true);
     c.setTab('task');
     await t.pump();
     await snap('listening');
-    c.heard = const HeardBanner(text: '对吊坠说「欧米欧米」，再说想记的事。', isDefault: true);
+    c.heard = const HeardBanner(text: '对吊坠说「帮我记一下」，再说想记的事。', isDefault: true);
     c.waveHistory.fillRange(0, c.waveHistory.length, 0);
     c.setTab('task');
     await t.pump();
@@ -469,7 +501,7 @@ void main() {
     await t.tap(find.byType(Friend).first);
     await t.pump();
     await t.pump(const Duration(milliseconds: 500));
-    expect(find.text('饼饼'), findsNothing);
+    expect(find.text('饼饼'), findsOneWidget); // 饼饼常驻在搭档列表里
     await snap('locked');
     Future<void> settleSheet() async {
       await t.pump();
@@ -500,7 +532,7 @@ void main() {
     await FriendStyle.load();
     await t.tap(find.byType(Friend).first);
     await settleSheet();
-    expect(find.text('饼饼'), findsNothing);
+    expect(find.text('饼饼'), findsOneWidget);
     await snap('studio');
     Navigator.pop(t.element(find.text('就它了')));
     await settleSheet();
@@ -538,17 +570,23 @@ void main() {
     await t.tap(find.text('取消'));
     await t.pump();
     await t.pump(const Duration(milliseconds: 500));
-    await t.tap(find.byTooltip('声纹与设备'));
+    // 顶栏只剩一个状态图标，点开是设备页（二级页面）
+    expect(find.byTooltip('声纹与设备'), findsNothing);
+    await t.tap(find.byTooltip('设备'));
     await t.pump();
+    await t.pump(const Duration(milliseconds: 500));
     await snap('device');
-    expect(find.text('设备状态'), findsOneWidget);
-    Navigator.of(t.element(find.text('设备状态'))).pop();
+    expect(find.text('固件与设备'), findsOneWidget);
+    expect(find.textContaining('⚡'), findsNothing);
+    Navigator.of(t.element(find.text('固件与设备'))).pop();
     await t.pump();
     await t.pump(const Duration(milliseconds: 500));
     await t.tap(find.text('备忘'));
     await t.pump();
     await t.pump(const Duration(milliseconds: 300));
-    expect(find.text('怕忘的事，交给我吧。'), findsOneWidget);
+    // 对话搬到了主页：切标签页不打断聊天，也不再弹「聊两句」面板
+    expect(find.text('怕忘的事，交给我吧。'), findsNothing);
+    expect(find.byTooltip('静音（点一下让她出声）'), findsOneWidget);
     await t.tap(find.text('任务'));
     await t.pump();
     await t.pump(const Duration(milliseconds: 300));

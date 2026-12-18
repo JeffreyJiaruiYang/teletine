@@ -3,7 +3,7 @@
 #include <zephyr/kernel.h>
 
 // Callback
-typedef void (*codec_callback)(uint8_t *data, size_t len);
+typedef void (*codec_callback)(uint8_t *data, size_t len, uint16_t frame, uint8_t kbps, uint16_t session);
 void set_codec_callback(codec_callback callback);
 
 // Integration

@@ -47,8 +47,10 @@ The Android app (`app/lib/audio/model_manager.dart`) downloads the following mod
 | Model | Source | License | Notes |
 |---|---|---|---|
 | **Silero VAD (`silero_vad.onnx`)** | `snakers4/silero-vad` | **MIT** | Voice Activity Detection |
-| **SenseVoice-Small int8 (`model.int8.onnx`)** | Alibaba FunAudioLLM (`FunAudioLLM/SenseVoice`, converted via `k2-fsa/sherpa-onnx`) | **FunASR Model Open Source License Agreement (`MODEL_LICENSE`)** | Code is MIT; model weights permit open-source and commercial use with attribution per `modelscope/FunASR/blob/main/MODEL_LICENSE` |
-| **3D-Speaker CAM++ (`campplus_zh.onnx`)** | Alibaba DAMO Academy (`modelscope/3D-Speaker`) | **Apache-2.0** | Optional speaker verification (voiceprint) |
+| **SenseVoiceSmall int8 (`sense-voice-official/model.int8.onnx`)** | Alibaba FunAudioLLM / FunASR (`FunAudioLLM/SenseVoice`, official `iic/SenseVoiceSmall` weights), converted to ONNX int8 by `k2-fsa/sherpa-onnx` (`sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17`) | **FunASR Model Open Source License Agreement v1.1** | Code is MIT; weights follow the model license. Attribution: "SenseVoiceSmall by FunASR/FunAudioLLM", model name retained. A copy of the v1.1 text ships in `app/assets/licenses/FUNASR_MODEL_LICENSE.txt` and is shown in the app's license page. The earlier Cantonese fine-tune (ASLP-lab WSYue-ASR, `…-int8-2025-09-09`) is no longer used. |
+| **3D-Speaker ERes2Net (`eres2net_base_zh.onnx`)** | Alibaba DAMO Academy (`modelscope/3D-Speaker`, `iic/speech_eres2net_base_sv_zh-cn_3dspeaker_16k`, via `sherpa-onnx`) | **Apache-2.0** | Speaker verification (voiceprint), preferred when present |
+| **3D-Speaker CAM++ (`campplus_zh.onnx`)** | Alibaba DAMO Academy (`modelscope/3D-Speaker`) | **Apache-2.0** | Optional speaker verification (voiceprint), fallback |
+| **Pyannote segmentation-3.0 (`pyannote-segmentation-3-0/model.onnx`)** | CNRS / pyannote (`pyannote/segmentation-3.0`, via `sherpa-onnx`) | **MIT** | Optional speaker diarization (who spoke when) |
 
 ---
 

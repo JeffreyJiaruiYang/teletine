@@ -858,7 +858,16 @@ class _RingCalendarViewState extends State<RingCalendarView> {
       showDragHandle: true,
       context: context,
       backgroundColor: pal.card,
-      builder: (_) => _DaySounds(groups: _tags, initial: group, pal: pal, gate: widget.controller.replayGate),
+      builder: (_) => _DaySounds(
+        groups: _tags,
+        initial: group,
+        pal: pal,
+        gate: widget.controller.replayGate,
+        onRetone: (line, emo) async {
+          await widget.controller.correctTranscriptEmotion(line, emo);
+          if (mounted) await _loadDayVoice(refresh: true, auto: false);
+        },
+      ),
     );
   }
 
@@ -1209,8 +1218,10 @@ class _DaySounds extends StatefulWidget {
     required this.groups,
     required this.initial,
     required this.pal,
+    required this.onRetone,
   });
   final ReplayGate gate;
+  final Future<void> Function(TranscriptLine line, String emotion) onRetone;
   final List<VoiceTagGroup> groups;
   final VoiceTagGroup? initial;
   final PaperPalette pal;
@@ -1230,6 +1241,43 @@ class _DaySoundsState extends State<_DaySounds> {
     request++;
     player.stop();
     super.dispose();
+  }
+
+  /// 改一句的语气：改完它就不属于当前这一组了，直接从列表里拿掉。
+  Future<void> retone(TranscriptLine line) async {
+    final pal = widget.pal;
+    final emo = await showModalBottomSheet<String>(
+      context: context,
+      backgroundColor: pal.paper,
+      showDragHandle: true,
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(18, 0, 18, 20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('这句是什么语气？', style: pal.headStyle(size: 17)),
+              const SizedBox(height: 6),
+              Text(line.text, style: pal.serifStyle(size: 13.5, color: pal.muted)),
+              const SizedBox(height: 12),
+              ToneChoices(
+                current: line.emotion,
+                singing: line.event == 'Singing' || line.event == 'BGM',
+                onPick: (e) => Navigator.pop(ctx, e),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (emo == null || !mounted) return;
+    await widget.onRetone(line, emo);
+    if (!mounted) return;
+    final g = selected;
+    if (g != null) {
+      setState(() => selected = (badge: g.badge, lines: [...g.lines]..remove(line), tone: g.tone));
+    }
   }
 
   Future<void> toggle(String? path) async {
@@ -1308,7 +1356,7 @@ class _DaySoundsState extends State<_DaySounds> {
                   vertical: 6,
                 ),
                 child: Text(
-                  '根据说话的语气自动识别，仅供回顾。',
+                  '根据说话的语气自动识别，认错了点右边的笔改掉。',
                   style: pal.serifStyle(size: 13, color: pal.muted),
                 ),
               ),
@@ -1351,7 +1399,28 @@ class _DaySoundsState extends State<_DaySounds> {
                     subtitle: available && path == errorPath
                         ? const Text('原声播放失败')
                         : null,
-                    trailing: available
+                    trailing: tag.tone
+                        ? Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              IconButton(
+                                tooltip: '改语气',
+                                onPressed: () => retone(line),
+                                icon: Icon(Icons.edit_outlined, color: pal.muted, size: 20),
+                              ),
+                              if (available)
+                                IconButton(
+                                  tooltip: active ? '停止' : '听原声',
+                                  onPressed: () => toggle(path),
+                                  icon: Icon(
+                                    active ? Icons.stop_circle_rounded : Icons.play_circle_fill_rounded,
+                                    color: pal.accent,
+                                    size: 30,
+                                  ),
+                                ),
+                            ],
+                          )
+                        : available
                         ? IconButton(
                             tooltip: active ? '停止' : '听原声',
                             onPressed: () => toggle(path),

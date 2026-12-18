@@ -8,6 +8,7 @@ import 'package:otolith_ring/ble/pendant_controller.dart';
 import 'package:otolith_ring/models/app_models.dart';
 import 'package:otolith_ring/search/local_search.dart';
 import 'package:otolith_ring/storage/local_db.dart';
+import 'package:otolith_ring/ui/companion.dart';
 import 'package:otolith_ring/ui/friend_personality.dart';
 import 'package:otolith_ring/ui/mascot.dart';
 import 'package:otolith_ring/ui/search_page.dart';
@@ -58,6 +59,10 @@ class _Controller extends Fake implements PendantController {
   @override
   String get linkState => 'offline';
   @override
+  int get commandReplySeq => 0;
+  @override
+  String? get commandReply => null;
+  @override
   void addListener(VoidCallback listener) {}
   @override
   void removeListener(VoidCallback listener) {}
@@ -98,29 +103,35 @@ void main() {
   );
 
   testWidgets(
-    'No automatic lookup, silent interaction, reveal only on request',
+    'Friend speaks up on the home bubble, answers inline, opens the day',
     (t) async {
       final c = _Controller();
+      // 用小麦的兴趣（咖啡）验证对话流程；固定在下午，不出饭点关心
+      companion.value = const FriendStyle(preset: 0, name: '小麦');
+      addTearDown(() => companion.value = const FriendStyle());
       t.view.physicalSize = const Size(320, 590);
       t.view.devicePixelRatio = 1;
       addTearDown(t.view.reset);
       await t.pumpWidget(
         MaterialApp(
-          home: Scaffold(body: MascotFriend(controller: c)),
+          home: Scaffold(
+            body: MascotFriend(
+              controller: c,
+              clock: () => DateTime(2026, 12, 5, 15),
+            ),
+          ),
         ),
       );
-      expect(c.db.data.reads, 0);
-      await t.tap(find.textContaining('等吊坠连上'));
       await t.pump();
-      await t.pump(const Duration(milliseconds: 500));
-      expect(find.text('静音'), findsOneWidget);
+      await t.pump(const Duration(milliseconds: 300));
+      // 不点击就开口：主页直接说出片段，私人原句不出现
       expect(find.textContaining('咖啡'), findsOneWidget);
       expect(find.textContaining('私人原句'), findsNothing);
       await t.tap(find.text('给你留一口'));
       await t.pump(const Duration(milliseconds: 300));
       expect(find.textContaining('奶泡'), findsOneWidget);
       expect(c.replayGate.muted, isFalse);
-      await t.tap(find.text('看当天记录'));
+      await t.tap(find.text('看看那天'));
       await t.pump();
       await t.pump(const Duration(milliseconds: 450));
       await t.pump(const Duration(milliseconds: 450));
