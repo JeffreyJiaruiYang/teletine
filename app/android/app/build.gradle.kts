@@ -67,4 +67,6 @@ dependencies {
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")
     implementation("com.google.mlkit:genai-prompt:1.0.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
+    // 和蓝牙插件 flutter_reactive_ble 用的是同一个 RxJava 2，只为在 TeletineApp 里装全局错误处理
+    implementation("io.reactivex.rxjava2:rxjava:2.2.21")
 }

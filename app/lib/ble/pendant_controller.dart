@@ -23,6 +23,7 @@ import '../models/app_models.dart';
 import '../sensors/slide_fusion.dart';
 import '../sensors/sound_click.dart';
 import '../storage/local_db.dart';
+import 'battery_curve.dart';
 import 'charge_estimate.dart';
 import 'opus_bundle.dart';
 
@@ -140,6 +141,11 @@ class PendantController extends ChangeNotifier {
   /// 吊坠直接告诉我们是否在充电时为 true；旧固件只能靠电量回升去猜
   bool powerStateKnown = false;
   int? batteryMillivolt;
+  /// 按电压算的电量（新固件才有电压）；没有时退回固件自己报的百分比
+  int? _mvPct;
+  int? _fwPct;
+  final _mvSmooth = MvSmoother();
+  final _battCsv = BatteryCsvLog(getExternalStorageDirectory);
   StreamSubscription? _powerSub;
   int _lastBattSaveMs = 0;
   bool _lastBattSavedCharging = false;
@@ -297,7 +303,28 @@ class PendantController extends ChangeNotifier {
     unawaited(_startLink());
   }
 
+  /// 任务的手动顺序（拖动排出来的），存 id 列表；不在列表里的新任务排在最上面。
+  List<int> taskOrder = [];
+
+  Future<void> _loadTaskOrder() async {
+    try {
+      final raw = (await SharedPreferences.getInstance()).getStringList('task_order');
+      taskOrder = [for (final s in raw ?? const <String>[]) ?int.tryParse(s)];
+    } catch (_) {}
+  }
+
+  /// 拖动后保存未完成任务的新顺序
+  Future<void> reorderTasks(List<int> ids) async {
+    taskOrder = List.of(ids);
+    notifyListeners();
+    try {
+      await (await SharedPreferences.getInstance())
+          .setStringList('task_order', [for (final id in ids) '$id']);
+    } catch (_) {}
+  }
+
   Future<void> reloadAllData() async {
+    await _loadTaskOrder();
     items = await db.loadItems();
     pendingCompletions = await _loadActivePendingCompletions();
     transcripts = await db.loadRecentTranscripts(limit: 300);
@@ -452,10 +479,12 @@ class PendantController extends ChangeNotifier {
   void _reconnect() {
     final id = _lastDeviceId;
     if (id != null && (_reconnectAttempts == 0 || _reconnectAttempts.isOdd)) {
+      debugPrint('TeletineLink try direct attempts=$_reconnectAttempts');
       linkState = 'scanning';
       notifyListeners();
       _connect(id);
     } else {
+      debugPrint('TeletineLink try scan attempts=$_reconnectAttempts');
       _scanAndConnect();
     }
   }
@@ -469,6 +498,7 @@ class PendantController extends ChangeNotifier {
     _scanTimeout?.cancel();
     _scanTimeout = Timer(const Duration(seconds: 25), () {
       _scanSub?.cancel();
+      debugPrint('TeletineLink scan timeout (25s, nothing found)');
       if (_connectedId == null) _scheduleReconnect();
     });
     _scanSub = _ble
@@ -480,8 +510,9 @@ class PendantController extends ChangeNotifier {
         deviceName = d.name.isEmpty ? 'Omi' : d.name;
         _connect(d.id);
       },
-      onError: (_) {
+      onError: (Object e) {
         _scanTimeout?.cancel();
+        debugPrint('TeletineLink scan error ${e.runtimeType}: $e');
         _scheduleReconnect();
       },
     );
@@ -528,10 +559,15 @@ class PendantController extends ChangeNotifier {
           } catch (_) {}
           await _subscribeAll(id);
         } else if (u.connectionState == DeviceConnectionState.disconnected) {
+          debugPrint('TeletineLink disconnected failure=${u.failure?.code.name ?? '-'} '
+              '${u.failure?.message ?? ''}'.trim());
           _scheduleReconnect();
         }
       },
-      onError: (_) => _scheduleReconnect(),
+      onError: (Object e) {
+        debugPrint('TeletineLink connect error ${e.runtimeType}: $e');
+        _scheduleReconnect();
+      },
     );
   }
 
@@ -651,6 +687,8 @@ class PendantController extends ChangeNotifier {
     _battValley = null;
     _battPeak = null;
     _battRecentRaw.clear();
+    _mvSmooth.clear();
+    _mvPct = null;
     _powerSub?.cancel();
     _powerSub = null;
     powerStateKnown = false;
@@ -760,7 +798,23 @@ class PendantController extends ChangeNotifier {
     }
     batteryCharging = chg;
     usbPower = usb;
-    if (v.length >= 3) batteryMillivolt = v[1] | (v[2] << 8);
+    if (v.length >= 3) {
+      final mv = v[1] | (v[2] << 8);
+      batteryMillivolt = mv;
+      if (mv > 2500 && mv < 4500) {
+        // 这次连接第一次拿到电压：之前按固件百分比攒的窗口作废，免得两种算法混着平滑
+        if (_mvSmooth.isEmpty) _battRecentRaw.clear();
+        _mvPct = percentFromMv(_mvSmooth.add(mv));
+      }
+      unawaited(_battCsv.append(
+        at: DateTime.now(),
+        mv: mv,
+        usb: usb,
+        charging: chg,
+        firmwarePct: _fwPct,
+        shownPct: battery,
+      ));
+    }
     final wasStart = _charge.startAt;
     _charge.onPower(
       usb: v[0] & 0x01 != 0,
@@ -836,7 +890,9 @@ class PendantController extends ChangeNotifier {
         deviceId: id,
       ));
       if (v.isNotEmpty) {
-        final raw = v[0].clamp(0, 100);
+        _fwPct = v[0].clamp(0, 100);
+        // 有电压就按 4.2V 满电的曲线算；旧固件没有电压，只能用固件那张表
+        final raw = _mvPct ?? _fwPct!;
         _battRecentRaw.add(raw);
         if (_battRecentRaw.length > 5) _battRecentRaw.removeAt(0);
 
@@ -882,6 +938,7 @@ class PendantController extends ChangeNotifier {
         if (now - _lastBattSaveMs >= 115000 || batteryCharging != _lastBattSavedCharging) {
           _lastBattSaveMs = now;
           _lastBattSavedCharging = batteryCharging;
+          debugPrint('TeletineBatt shown=$nextDisplay mvPct=$_mvPct fw=$_fwPct mv=$batteryMillivolt');
           await db.insertBattery(nextDisplay, charging: batteryCharging);
           batteryHistory = await db.loadBatteryHistory(hours: 48);
         }
@@ -890,7 +947,10 @@ class PendantController extends ChangeNotifier {
     } catch (_) {}
   }
 
-  void _scheduleReconnect() {
+  void _scheduleReconnect({bool force = false}) {
+    // 同一次掉线可能先后收到 disconnected 和 onError：已经排好下一次重试就别再排一次，
+    // 否则退避次数被白白加两次，一下跳到 20、30 秒的长间隔
+    final alreadyPending = !force && (_reconnectTimer?.isActive ?? false);
     _audioSub?.cancel();
     _buttonSub?.cancel();
     _imuSub?.cancel();
@@ -901,6 +961,8 @@ class PendantController extends ChangeNotifier {
     _battValley = null;
     _battPeak = null;
     _battRecentRaw.clear();
+    _mvSmooth.clear();
+    _mvPct = null;
     _powerSub?.cancel();
     _powerSub = null;
     powerStateKnown = false;
@@ -915,10 +977,15 @@ class PendantController extends ChangeNotifier {
       _droppedAt = DateTime.now();
       debugPrint('TeletineLink dropped');
     }
+    if (alreadyPending) {
+      debugPrint('TeletineLink reconnect already scheduled, skip');
+      return;
+    }
     // 退避重试：一直 3 秒一次会撞上安卓「30 秒内最多开 5 次扫描」的限制，之后扫描静默失效。
     final delay = _reconnectDelays[_reconnectAttempts.clamp(0, _reconnectDelays.length - 1)];
     _reconnectAttempts++;
     _reconnectTimer?.cancel();
+    debugPrint('TeletineLink retry in ${delay}s attempts=$_reconnectAttempts');
     _reconnectTimer = Timer(Duration(seconds: delay), () {
       if (_connectedId == null && !_unbindPaused) _reconnect();
     });
@@ -929,7 +996,7 @@ class PendantController extends ChangeNotifier {
     _reconnectAttempts = 0;
     _scanSub?.cancel();
     _connSub?.cancel();
-    _scheduleReconnect();
+    _scheduleReconnect(force: true);
   }
 
   // ---------------- Audio & IMU Streams ----------------
@@ -1372,6 +1439,11 @@ class PendantController extends ChangeNotifier {
           event: d['event'] as String?,
         );
         unawaited(_saveTranscript(line));
+        break;
+      case 'wake_rejected':
+        // 只记分数和原因，不记内容
+        debugPrint('TeletineCmd wake rejected score=${(d['score'] as num?)?.toStringAsFixed(3) ?? '-'} '
+            'reason=${d['reason'] ?? 'not_me'}${d['chars'] == null ? '' : ' chars=${d['chars']}'}');
         break;
       case 'command':
         final said = d['said'] as String? ?? '';

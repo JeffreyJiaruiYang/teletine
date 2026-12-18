@@ -1,5 +1,6 @@
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:otolith_ring/ui/companion.dart';
+import 'package:otolith_ring/dev_mode.dart';
 
 import 'dart:io';
 import 'dart:ui' as ui;
@@ -230,12 +231,10 @@ void main() {
     expect(companion.value.name, '饼饼');
   });
 
-  testWidgets('Choose the cat directly from discovery', (t) async {
-    SharedPreferences.setMockInitialValues({
-      'teletine.friend.v2': <String>['0', '小麦'],
-    });
-    await FriendStyle.load();
-    expect(companion.value.preset, 0);
+  testWidgets('Logo easter egg turns developer mode on and off', (t) async {
+    SharedPreferences.setMockInitialValues({});
+    await loadDevMode();
+    expect(devMode.value, isFalse);
     await t.pumpWidget(
       const MaterialApp(home: Scaffold(body: AboutTeletine())),
     );
@@ -243,13 +242,18 @@ void main() {
       await t.tap(find.byKey(const Key('teletine-logo')));
       await t.pump();
     }
-    await t.ensureVisible(find.text('让她留下来'));
-    await t.tap(find.text('让她留下来'));
+    expect(find.textContaining('不加密'), findsOneWidget);
+    await t.ensureVisible(find.text('我了解风险，打开'));
+    await t.tap(find.text('我了解风险，打开'));
     await t.pump();
-    await t.pump(const Duration(milliseconds: 1200));
-    expect(find.text('饼饼留下来啦！'), findsOneWidget);
-    await FriendStyle.load();
-    expect(companion.value.look.id, 'bingbing');
+    await t.pump(const Duration(milliseconds: 300));
+    expect(devMode.value, isTrue);
+    expect((await SharedPreferences.getInstance()).getBool('dev_mode'), isTrue);
+    await t.ensureVisible(find.text('关闭开发者模式'));
+    await t.tap(find.text('关闭开发者模式'));
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 300));
+    expect(devMode.value, isFalse);
   });
 
   testWidgets('Mascot, editor and device controls', (t) async {
@@ -383,7 +387,22 @@ void main() {
       await t.pump();
       await t.pump(const Duration(milliseconds: 450));
       await snap('calendar-$name');
+      final needsScroll = find.text('音乐 / 唱歌 3').evaluate().isEmpty;
+      if (needsScroll) {
+        await t.scrollUntilVisible(
+          find.text('音乐 / 唱歌 3'),
+          180,
+          scrollable: find.descendant(
+            of: find.byType(ListView).first,
+            matching: find.byType(Scrollable),
+          ).first,
+        );
+      }
       expect(find.text('音乐 / 唱歌 3'), findsOneWidget);
+      if (needsScroll) {
+        await t.drag(find.byType(ListView).first, const Offset(0, 900));
+        await t.pump(const Duration(milliseconds: 500));
+      }
       if (name == 'cat') {
         await t.tap(find.text('音乐 / 唱歌 3'));
         await t.pump();
@@ -522,10 +541,12 @@ void main() {
     await snap('paws');
     await t.tap(find.byKey(const Key('teletine-logo')));
     await settleSheet();
-    expect(find.text('你发现了饼饼！'), findsOneWidget);
+    expect(find.text('饼饼的小工具箱'), findsOneWidget);
     await snap('discovery');
-    await t.tap(find.text('下次再见'));
+    await t.ensureVisible(find.text('先不了'));
+    await t.tap(find.text('先不了'));
     await settleSheet();
+    expect(devMode.value, isFalse);
     expect(companion.value.preset, 0);
     Navigator.pop(t.element(find.text('关于 Teletine')));
     await settleSheet();
@@ -534,25 +555,12 @@ void main() {
     await settleSheet();
     expect(find.text('饼饼'), findsOneWidget);
     await snap('studio');
-    Navigator.pop(t.element(find.text('就它了')));
+    await t.tap(find.text('饼饼'));
     await settleSheet();
-    await t.tap(find.byTooltip('设置'));
-    await settleSheet();
-    await t.tap(find.text('关于 Teletine'));
-    await settleSheet();
-    for (var i = 0; i < 5; i++) {
-      await t.tap(find.byKey(const Key('teletine-logo')));
-      await t.pump();
-    }
-    await settleSheet();
-    await t.tap(find.text('让她留下来'));
+    await t.tap(find.text('就它了'));
     await settleSheet();
     expect(companion.value.look.id, 'bingbing');
     await snap('crest');
-    await t.tap(find.text('好'));
-    await settleSheet();
-    Navigator.pop(t.element(find.text('关于 Teletine')));
-    await settleSheet();
     await t.pump(const Duration(seconds: 3));
     await calendar('cat');
     await snap('custom');

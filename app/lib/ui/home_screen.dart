@@ -119,9 +119,8 @@ class _HomeScreenState extends State<HomeScreen> {
       if (!mounted || request != _playRequest || stop) return;
       var target = rawPath;
       if (_denoisePlayback) {
-        final modelPath =
-            widget.controller.modelPaths?.denoiserModel ??
-            await ensureGtcrnModelFile(widget.controller.modelsDirHint);
+        // 只用按清单校验过的降噪模型；没有就直接播原声
+        final modelPath = widget.controller.modelPaths?.denoiserModel;
         target = await ensureCleanPlaybackWav(rawPath, modelPath);
       }
       if (!mounted || request != _playRequest) return;
@@ -858,18 +857,16 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Widget _buildTaskList(PendantController c, PaperPalette pal) {
-    final tasks = c.items
-        .where(
-          (i) =>
-              i.kind == 'task' &&
-              !(i.done && (i.repeat == null || i.repeat!.isEmpty)),
-        )
-        .toList();
-    tasks.sort((a, b) {
-      final d = (a.doneNow() ? 1 : 0) - (b.doneNow() ? 1 : 0);
-      if (d != 0) return d;
-      return (a.when ?? '9').compareTo(b.when ?? '9');
-    });
+    final tasks = sortTasks(
+      c.items.where(
+        (i) =>
+            i.kind == 'task' &&
+            !(i.done && (i.repeat == null || i.repeat!.isEmpty)),
+      ),
+      c.taskOrder,
+    );
+    final open = [for (final t in tasks) if (!t.doneNow()) t];
+    final finished = [for (final t in tasks) if (t.doneNow()) t];
     final archived = c.items
         .where(
           (i) =>
@@ -884,6 +881,55 @@ class _HomeScreenState extends State<HomeScreen> {
     }
 
     final cat = companion.value.look.id == 'bingbing';
+
+    // 非饼饼外观：同一组（未完成/已完成）首尾两行圆角大，中间小
+    Widget card(List<RingItem> group, int index) {
+      final i = group[index];
+      final row = _buildTaskRow(i, c, pal);
+      if (cat) return row;
+      return Padding(
+        padding: const EdgeInsets.only(bottom: 3),
+        child: ClipRRect(
+          borderRadius: BorderRadius.vertical(
+            top: Radius.circular(index == 0 ? 26 : 6),
+            bottom: Radius.circular(index == group.length - 1 ? 26 : 6),
+          ),
+          child: row,
+        ),
+      );
+    }
+
+    // 长按未完成的任务拖动排序；完成的固定在下面
+    final reorderable = ReorderableListView.builder(
+      shrinkWrap: true,
+      physics: const NeverScrollableScrollPhysics(),
+      buildDefaultDragHandles: false,
+      itemCount: open.length,
+      onReorderStart: (_) => HapticFeedback.mediumImpact(),
+      proxyDecorator: (child, _, anim) => AnimatedBuilder(
+        animation: anim,
+        builder: (_, child) => Material(
+          color: Colors.transparent,
+          elevation: 6 * Curves.easeOut.transform(anim.value),
+          shadowColor: pal.ink.withValues(alpha: 0.25),
+          borderRadius: BorderRadius.circular(cat ? 4 : 26),
+          child: child,
+        ),
+        child: child,
+      ),
+      onReorder: (from, to) {
+        final ids = [for (final t in open) t.id];
+        if (to > from) to -= 1;
+        ids.insert(to, ids.removeAt(from));
+        c.reorderTasks(ids);
+      },
+      itemBuilder: (_, index) => ReorderableDelayedDragStartListener(
+        key: ValueKey('task-${open[index].id}'),
+        index: index,
+        child: card(open, index),
+      ),
+    );
+
     return ListView(
       padding: const EdgeInsets.fromLTRB(14, 10, 14, 8),
       children: [
@@ -893,31 +939,25 @@ class _HomeScreenState extends State<HomeScreen> {
             child: JournalPage(
               pal: pal,
               child: Column(
-                children: [for (final i in tasks) _buildTaskRow(i, c, pal)],
+                children: [
+                  if (open.isNotEmpty) reorderable,
+                  for (var k = 0; k < finished.length; k++) card(finished, k),
+                ],
               ),
             ),
           )
-        else
-          for (final (index, i) in tasks.indexed)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 3),
-              child: ClipRRect(
-                borderRadius: BorderRadius.vertical(
-                  top: Radius.circular(
-                    index == 0 || tasks[index - 1].doneNow() != i.doneNow()
-                        ? 26
-                        : 6,
-                  ),
-                  bottom: Radius.circular(
-                    index == tasks.length - 1 ||
-                            tasks[index + 1].doneNow() != i.doneNow()
-                        ? 26
-                        : 6,
-                  ),
-                ),
-                child: _buildTaskRow(i, c, pal),
-              ),
+        else ...[
+          if (open.isNotEmpty) reorderable,
+          for (var k = 0; k < finished.length; k++) card(finished, k),
+        ],
+        if (open.length > 1)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+            child: Text(
+              '长按任务可以拖动排序',
+              style: pal.typeStyle(size: 11, color: pal.muted, letterSpacing: 0.4),
             ),
+          ),
         if (archived > 0)
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 10, 16, 8),

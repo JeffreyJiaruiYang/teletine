@@ -3,12 +3,8 @@ import 'dart:isolate';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
-import 'package:flutter/services.dart' show rootBundle;
-import 'package:path/path.dart' as p;
 import 'package:sherpa_onnx/sherpa_onnx.dart' as sherpa;
 
-const String kGtcrnAssetPath = 'assets/models/gtcrn_simple.onnx';
-const String kGtcrnFileName = 'gtcrn_simple.onnx';
 const int kPlaybackSampleRate = 16000;
 
 /// 删掉一句的原声和旁边的降噪副本（比如改标为「别人」时：只留自己的声音）。
@@ -28,27 +24,6 @@ String cleanWavPathFor(String rawWavPath) {
     return '${rawWavPath.substring(0, rawWavPath.length - 4)}.clean.wav';
   }
   return '$rawWavPath.clean.wav';
-}
-
-/// Ensures the bundled ~535 KB GTCRN ONNX model is materialized on disk so
-/// sherpa-onnx C++ bindings can load it by path.
-Future<String?> ensureGtcrnModelFile(String modelsDirPath) async {
-  try {
-    final dest = File(p.join(modelsDirPath, kGtcrnFileName));
-    if (await dest.exists() && (await dest.length()) > 200 * 1024) {
-      return dest.path;
-    }
-    final data = await rootBundle.load(kGtcrnAssetPath);
-    final bytes = data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
-    await dest.parent.create(recursive: true);
-    final tmp = File('${dest.path}.part');
-    await tmp.writeAsBytes(bytes, flush: true);
-    if (await dest.exists()) await dest.delete();
-    await tmp.rename(dest.path);
-    return dest.path;
-  } catch (_) {
-    return null;
-  }
 }
 
 /// Writes 16 kHz mono 16-bit PCM WAV bytes from float32 samples in [-1, 1].

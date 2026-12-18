@@ -1,0 +1,136 @@
+{
+  "_comment": "Teletine 用到的全部离线模型。唯一来源：GitHub k2-fsa/sherpa-onnx 官方 Releases。app 加载前、tools/fetch_models.py 下载后都按这里的 sha256 校验，对不上就不用。改模型只改这一个文件。",
+  "version": 1,
+  "models": [
+    {
+      "id": "silero_vad",
+      "label": "Silero VAD",
+      "use": "检测有没有人说话",
+      "path": "silero_vad.onnx",
+      "size": 643854,
+      "sha256": "9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6",
+      "required": true,
+      "delivery": "push",
+      "source": {
+        "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx"
+      },
+      "upstream": "github.com/snakers4/silero-vad",
+      "license": "MIT"
+    },
+    {
+      "id": "sensevoice_model",
+      "label": "SenseVoiceSmall（int8）",
+      "use": "语音转文字",
+      "path": "sense-voice-official/model.int8.onnx",
+      "size": 239233841,
+      "sha256": "c71f0ce00bec95b07744e116345e33d8cbbe08cef896382cf907bf4b51a2cd51",
+      "required": true,
+      "delivery": "push",
+      "source": {
+        "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17.tar.bz2",
+        "archive_sha256": "7d1efa2138a65b0b488df37f8b89e3d91a60676e416f515b952358d83dfd347e",
+        "member": "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17/model.int8.onnx"
+      },
+      "upstream": "github.com/FunAudioLLM/SenseVoice（iic/SenseVoiceSmall）",
+      "license": "FunASR Model License v1.1"
+    },
+    {
+      "id": "sensevoice_tokens",
+      "label": "SenseVoice 词表",
+      "use": "语音转文字",
+      "path": "sense-voice-official/tokens.txt",
+      "size": 315894,
+      "sha256": "f449eb28dc567533d7fa59be34e2abca8784f771850c78a47fb731a31429a1dc",
+      "required": true,
+      "delivery": "push",
+      "source": {
+        "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17.tar.bz2",
+        "archive_sha256": "7d1efa2138a65b0b488df37f8b89e3d91a60676e416f515b952358d83dfd347e",
+        "member": "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17/tokens.txt"
+      },
+      "upstream": "github.com/FunAudioLLM/SenseVoice（iic/SenseVoiceSmall）",
+      "license": "FunASR Model License v1.1"
+    },
+    {
+      "id": "eres2net",
+      "label": "ERes2Net 声纹",
+      "use": "认出是不是你",
+      "path": "eres2net_base_zh.onnx",
+      "size": 39593762,
+      "sha256": "f1ee61be04000b50392a63442e5dd9feaea7e81dddd494d3647cf1c3d88a1498",
+      "required": false,
+      "delivery": "push",
+      "source": {
+        "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/3dspeaker_speech_eres2net_base_sv_zh-cn_3dspeaker_16k.onnx"
+      },
+      "upstream": "github.com/modelscope/3D-Speaker",
+      "license": "Apache-2.0"
+    },
+    {
+      "id": "pyannote",
+      "label": "Pyannote 对话切割",
+      "use": "区分不同说话人",
+      "path": "pyannote-segmentation-3-0/model.onnx",
+      "size": 5992913,
+      "sha256": "220ad67ca923bef2fa91f2390c786097bf305bceb5e261d4af67b38e938e1079",
+      "required": false,
+      "delivery": "push",
+      "source": {
+        "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-segmentation-models/sherpa-onnx-pyannote-segmentation-3-0.tar.bz2",
+        "member": "sherpa-onnx-pyannote-segmentation-3-0/model.onnx"
+      },
+      "upstream": "huggingface.co/pyannote/segmentation-3.0",
+      "license": "MIT"
+    },
+    {
+      "id": "gtcrn",
+      "label": "GTCRN 降噪",
+      "use": "回放降噪",
+      "path": "gtcrn_simple.onnx",
+      "size": 535638,
+      "sha256": "e77603ac0c23dac3227dd2d7135b3a585cbee2679048aecfa886657d3ae1b534",
+      "required": false,
+      "delivery": "bundled",
+      "asset": "assets/models/gtcrn_simple.onnx",
+      "source": {
+        "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/speech-enhancement-models/gtcrn_simple.onnx"
+      },
+      "upstream": "github.com/Xiaobin-Rong/gtcrn",
+      "license": "MIT"
+    },
+    {
+      "id": "ced_model",
+      "label": "CED-Tiny 声音事件（int8）",
+      "use": "认出猫叫、笑声、音乐",
+      "path": "ced-tiny/model.int8.onnx",
+      "size": 6133417,
+      "sha256": "73aa22e783115f6a4ae169b36089907e07d0fd44795595eddea9c1bfc74cc945",
+      "required": false,
+      "delivery": "bundled",
+      "asset": "assets/models/ced-tiny/model.int8.onnx",
+      "source": {
+        "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/audio-tagging-models/sherpa-onnx-ced-tiny-audio-tagging-2024-04-19.tar.bz2",
+        "member": "sherpa-onnx-ced-tiny-audio-tagging-2024-04-19/model.int8.onnx"
+      },
+      "upstream": "huggingface.co/mispeech/ced-tiny",
+      "license": "Apache-2.0"
+    },
+    {
+      "id": "ced_labels",
+      "label": "CED-Tiny 标签表",
+      "use": "认出猫叫、笑声、音乐",
+      "path": "ced-tiny/class_labels_indices.csv",
+      "size": 14675,
+      "sha256": "cdd1049833c4b86127c2773ac0d14a2754b6a6d0d1798002ed5c66e699708429",
+      "required": false,
+      "delivery": "bundled",
+      "asset": "assets/models/ced-tiny/class_labels_indices.csv",
+      "source": {
+        "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/audio-tagging-models/sherpa-onnx-ced-tiny-audio-tagging-2024-04-19.tar.bz2",
+        "member": "sherpa-onnx-ced-tiny-audio-tagging-2024-04-19/class_labels_indices.csv"
+      },
+      "upstream": "huggingface.co/mispeech/ced-tiny",
+      "license": "Apache-2.0"
+    }
+  ]
+}

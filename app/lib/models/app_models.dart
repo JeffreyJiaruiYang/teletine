@@ -393,6 +393,23 @@ class SlideBreakdown {
   final int slideQuiet;
 }
 
+/// 任务列表排序：没完成的在前；没完成的里，不在手动顺序里的（新加的）排最上面、按时间，
+/// 其余按拖动排出的顺序；完成的按时间排在后面。
+List<RingItem> sortTasks(Iterable<RingItem> tasks, List<int> order) {
+  final rank = {for (final (i, id) in order.indexed) id: i};
+  final list = tasks.toList();
+  list.sort((a, b) {
+    final d = (a.doneNow() ? 1 : 0) - (b.doneNow() ? 1 : 0);
+    if (d != 0) return d;
+    if (!a.doneNow()) {
+      final ra = rank[a.id] ?? -1, rb = rank[b.id] ?? -1;
+      if (ra != rb) return ra.compareTo(rb);
+    }
+    return (a.when ?? '9').compareTo(b.when ?? '9');
+  });
+  return list;
+}
+
 class BatteryPoint {
   const BatteryPoint({
     required this.tsMs,

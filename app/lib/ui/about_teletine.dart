@@ -12,32 +12,19 @@ class _AboutTeletineState extends State<AboutTeletine> {
   bool busy = false;
   bool get found => taps == 5;
 
-  void _failed() {
-    if (!mounted) return;
-    setState(() => busy = false);
-    ScaffoldMessenger.of(context)
-        .showSnackBar(const SnackBar(content: Text('保存失败，请再试一次')));
-  }
-
   void _tap() {
     if (!busy && !found) setState(() => taps++);
   }
 
-  Future<void> _choose() async {
+  Future<void> _setDev(bool on) async {
     if (busy) return;
     setState(() => busy = true);
-    final current = companion.value;
-    final custom = !companionPresets.any((p) => p.name == current.name);
-    final cat = FriendStyle(
-      preset: bingbingIndex,
-      name: custom ? current.name : '饼饼',
-    );
-    try {
-      if (!found || !await cat._persist()) return _failed();
-    } catch (_) {
-      return _failed();
-    }
-    if (mounted) setState(() => busy = false);
+    final ok = await setDevMode(on);
+    if (!mounted) return;
+    setState(() => busy = false);
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+      content: Text(!ok ? '保存失败，请再试一次' : on ? '开发者模式已打开' : '开发者模式已关闭'),
+    ));
   }
 
   @override
@@ -168,73 +155,55 @@ class _AboutTeletineState extends State<AboutTeletine> {
     );
   }
 
+  /// 彩蛋：点 5 下标志，饼饼探头 —— 打开（或关闭）开发者模式
   Widget _discovery(BuildContext context) {
-    final active = companion.value.preset == bingbingIndex;
     final pal = PaperPalette.fromSeed(Theme.of(context).brightness, 'bingbing');
-    return Material(
-      color: pal.paper,
-      borderRadius: BorderRadius.circular(26),
-      clipBehavior: Clip.antiAlias,
-      child: Column(
-        children: [
-          CompanionScene(
-            meadow: true,
-            style: companion.value,
-            palette: pal,
-            history: const [],
-            builder: (style) => Center(
-              child: Image.asset(
-                'assets/images/cat/${style.preset == bingbingIndex ? 'done' : 'idle'}.webp',
-                width: 124,
-                height: 124,
-                excludeFromSemantics: true,
+    return ValueListenableBuilder<bool>(
+      valueListenable: devMode,
+      builder: (context, on, _) => Material(
+        color: pal.paper,
+        borderRadius: BorderRadius.circular(26),
+        clipBehavior: Clip.antiAlias,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Center(
+                child: Image.asset(
+                  'assets/images/cat/${on ? 'done' : 'think'}.webp',
+                  width: 96,
+                  height: 96,
+                  excludeFromSemantics: true,
+                ),
               ),
-            ),
-          ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(14, 8, 14, 16),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Semantics(
-                  liveRegion: true,
-                  child: Text(
-                    active ? '饼饼留下来啦！' : '你发现了饼饼！',
-                    textAlign: TextAlign.center,
-                    style: pal.headStyle(size: 21),
-                  ),
-                ),
-                const SizedBox(height: 8),
-                Text(
-                  active
-                      ? '换回小人后，还可以来这里找她。'
-                      : '她是 Teletine 最初的搭档。\n大部分时间都在睡觉，偶尔也会认真听你说话。',
+              Semantics(
+                liveRegion: true,
+                child: Text(
+                  on ? '开发者模式已打开' : '饼饼的小工具箱',
                   textAlign: TextAlign.center,
-                  style: pal.serifStyle(),
+                  style: pal.headStyle(size: 21),
                 ),
-                const SizedBox(height: 16),
-                FilledButton(
-                  style: FilledButton.styleFrom(
-                    backgroundColor: const Color(0xffffbf4b),
-                    foregroundColor: const Color(0xff402c17),
-                    minimumSize: const Size(0, 48),
-                  ),
-                  onPressed: busy
-                      ? null
-                      : active
-                      ? () => Navigator.pop(context)
-                      : _choose,
-                  child: Text(active ? '好' : '让她留下来'),
+              ),
+              const SizedBox(height: 10),
+              Text(devModeWarning, style: pal.serifStyle(size: 13, height: 1.55)),
+              const SizedBox(height: 16),
+              FilledButton(
+                style: FilledButton.styleFrom(
+                  backgroundColor: on ? null : const Color(0xffffbf4b),
+                  foregroundColor: on ? null : const Color(0xff402c17),
+                  minimumSize: const Size(0, 48),
                 ),
-                if (!active)
-                  TextButton(
-                    onPressed: busy ? null : () => Navigator.pop(context),
-                    child: Text('下次再见', style: TextStyle(color: pal.muted)),
-                  ),
-              ],
-            ),
+                onPressed: busy ? null : () => _setDev(!on),
+                child: Text(on ? '关闭开发者模式' : '我了解风险，打开'),
+              ),
+              TextButton(
+                onPressed: busy ? null : () => Navigator.pop(context),
+                child: Text(on ? '好' : '先不了', style: TextStyle(color: pal.muted)),
+              ),
+            ],
           ),
-        ],
+        ),
       ),
     );
   }

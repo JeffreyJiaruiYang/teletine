@@ -8,9 +8,9 @@ import 'package:flutter_foreground_task/flutter_foreground_task.dart';
 import 'package:permission_handler/permission_handler.dart';
 
 import 'ble/pendant_controller.dart';
+import 'dev_mode.dart';
 import 'theme/paper_theme.dart';
 import 'ui/home_screen.dart';
-import 'ui/v2/biscuit_home.dart';
 import 'ui/onboarding.dart';
 
 final controller = PendantController();
@@ -36,6 +36,8 @@ Future<void> main() async {
   });
   FlutterForegroundTask.initCommunicationPort();
   await FriendStyle.load();
+  await loadDevMode();
+  await initDevLog();
   runApp(const OtolithApp());
 }
 
@@ -131,9 +133,6 @@ class _OtolithAppState extends State<OtolithApp> {
               controller: controller,
               child: const bool.fromEnvironment('AUDIO_LAB')
                   ? AudioLab(controller: controller)
-                  // 默认用原来的主页；极简新主页先留着，用 --dart-define=NEW_HOME=true 打开
-                  : const bool.fromEnvironment('NEW_HOME')
-                  ? BiscuitHome(controller: controller)
                   : HomeScreen(controller: controller),
             ),
           ),

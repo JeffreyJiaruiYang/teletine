@@ -1,3 +1,4 @@
+import '../dev_mode.dart';
 import 'companion.dart';
 
 import 'package:flutter/material.dart';
@@ -269,6 +270,40 @@ class _SettingsSheetState extends State<SettingsSheet> {
                             showDragHandle: true,
                             builder: (_) => const AboutTeletine(),
                           ),
+                        ),
+                        ValueListenableBuilder<bool>(
+                          valueListenable: devMode,
+                          builder: (context, on, _) => !on
+                              ? const SizedBox.shrink()
+                              : ListTile(
+                                  contentPadding: EdgeInsets.zero,
+                                  leading: const SizedBox(
+                                    width: 52,
+                                    child: Icon(Icons.developer_mode_rounded),
+                                  ),
+                                  title: const Text('开发者模式已打开'),
+                                  subtitle: const Text('电脑可以用 adb 导出本机数据，点这里关闭'),
+                                  onTap: () async {
+                                    final off = await showDialog<bool>(
+                                      context: context,
+                                      builder: (ctx) => AlertDialog(
+                                        title: const Text('关闭开发者模式？'),
+                                        content: const Text(devModeWarning),
+                                        actions: [
+                                          TextButton(
+                                            onPressed: () => Navigator.pop(ctx, false),
+                                            child: const Text('保持打开'),
+                                          ),
+                                          FilledButton(
+                                            onPressed: () => Navigator.pop(ctx, true),
+                                            child: const Text('关闭'),
+                                          ),
+                                        ],
+                                      ),
+                                    );
+                                    if (off == true) await setDevMode(false);
+                                  },
+                                ),
                         ),
                       ],
                     ),

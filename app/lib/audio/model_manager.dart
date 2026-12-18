@@ -1,12 +1,15 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 
+import 'package:archive/archive_io.dart' show extractFileToDisk;
+import 'package:crypto/crypto.dart';
+import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter/services.dart' show rootBundle;
 import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
-
-import 'playback_denoiser.dart';
 
 class ModelPaths {
   const ModelPaths({
@@ -67,85 +70,68 @@ class ModelDownloadProgress {
 }
 
 /// 官方 SenseVoiceSmall（FunAudioLLM / iic/SenseVoiceSmall）的 sherpa-onnx int8 转换版。
-/// 不再使用 2025-09-09 的粤语微调版（ASLP-lab WSYue-ASR）。
-/// 目录名和旧版不同，老用户升级后会重新下载 / 推送官方版。
+/// 目录名和旧版（粤语微调版 sense-voice/）不同。
 const kSenseVoiceDir = 'sense-voice-official';
 
-class _ModelSpec {
-  const _ModelSpec({
-    required this.label,
-    required this.relPath,
-    required this.minBytes,
-    required this.urls,
-    this.optional = false,
-  });
+/// assets/model_manifest.json 里的一项。来源只有 GitHub k2-fsa/sherpa-onnx 官方 Releases，
+/// 加载前一律按 size + sha256 校验。
+class ModelEntry {
+  ModelEntry.fromJson(Map<String, dynamic> j)
+      : id = j['id'] as String,
+        label = j['label'] as String,
+        path = j['path'] as String,
+        size = (j['size'] as num).toInt(),
+        sha256 = j['sha256'] as String,
+        required = j['required'] as bool? ?? false,
+        bundled = j['delivery'] == 'bundled',
+        asset = j['asset'] as String?,
+        url = (j['source'] as Map)['url'] as String,
+        member = (j['source'] as Map)['member'] as String?;
 
+  final String id;
   final String label;
-  final String relPath;
-  final int minBytes;
-  final List<String> urls;
-  final bool optional;
+  final String path;
+  final int size;
+  final String sha256;
+  final bool required;
+  final bool bundled;
+  final String? asset;
+  final String url;
+  final String? member;
 }
 
-/// Manages local offline models for Silero VAD, SenseVoice-Small int8, and CAM++ voiceprint.
-/// Supports both:
-///   1) In-app direct streaming download (China hf-mirror first, HuggingFace/GitHub fallback)
-///   2) Zero-permission USB/ADB push into `<externalFiles>/models/`
-class ModelManager {
-  static const List<_ModelSpec> _specs = [
-    _ModelSpec(
-      label: 'Silero VAD (2 MB)',
-      relPath: 'silero_vad.onnx',
-      minBytes: 500 * 1024,
-      urls: [
-        'https://hf-mirror.com/csukuangfj/sherpa-onnx-vad/resolve/main/silero_vad.onnx',
-        'https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx',
-        'https://huggingface.co/csukuangfj/sherpa-onnx-vad/resolve/main/silero_vad.onnx',
-      ],
-    ),
-    _ModelSpec(
-      label: 'SenseVoice 词表',
-      relPath: '$kSenseVoiceDir/tokens.txt',
-      minBytes: 50 * 1024,
-      urls: [
-        'https://hf-mirror.com/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/main/tokens.txt',
-        'https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/main/tokens.txt',
-      ],
-    ),
-    _ModelSpec(
-      label: 'SenseVoice 离线语音模型 (228 MB)',
-      relPath: '$kSenseVoiceDir/model.int8.onnx',
-      minBytes: 100 * 1024 * 1024,
-      urls: [
-        'https://hf-mirror.com/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/main/model.int8.onnx',
-        'https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/main/model.int8.onnx',
-      ],
-    ),
-    _ModelSpec(
-      label: 'ERes2Net 声纹模型 (38 MB)',
-      relPath: 'eres2net_base_zh.onnx',
-      minBytes: 20 * 1024 * 1024,
-      optional: true,
-      urls: [
-        'https://hf-mirror.com/csukuangfj/speaker-embedding-models/resolve/main/3dspeaker_speech_eres2net_base_sv_zh-cn_3dspeaker_16k.onnx',
-        'https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/3dspeaker_speech_eres2net_base_sv_zh-cn_3dspeaker_16k.onnx',
-        'https://huggingface.co/csukuangfj/speaker-embedding-models/resolve/main/3dspeaker_speech_eres2net_base_sv_zh-cn_3dspeaker_16k.onnx',
-      ],
-    ),
-    _ModelSpec(
-      label: 'Pyannote 对话切割模型 (6 MB)',
-      relPath: 'pyannote-segmentation-3-0/model.onnx',
-      minBytes: 4 * 1024 * 1024,
-      optional: true,
-      urls: [
-        'https://hf-mirror.com/csukuangfj/sherpa-onnx-pyannote-segmentation-3-0/resolve/main/model.onnx',
-        'https://huggingface.co/csukuangfj/sherpa-onnx-pyannote-segmentation-3-0/resolve/main/model.onnx',
-      ],
-    ),
-  ];
+const _officialPrefix = 'https://github.com/k2-fsa/sherpa-onnx/releases/download/';
 
-  Future<Directory> _baseDir() async {
-    // Prefer app-specific external storage on Android so `adb push` works without root or storage permissions
+Future<List<ModelEntry>> loadModelManifest() async {
+  final j = jsonDecode(await rootBundle.loadString('assets/model_manifest.json')) as Map;
+  final list = [
+    for (final m in j['models'] as List) ModelEntry.fromJson(Map<String, dynamic>.from(m as Map)),
+  ];
+  for (final m in list) {
+    if (!m.url.startsWith(_officialPrefix)) {
+      throw StateError('模型清单里有非官方来源：${m.id}');
+    }
+  }
+  return list;
+}
+
+/// 流式算文件的 SHA-256（在后台 isolate 里跑，228 MB 的模型不卡界面）
+Future<String> sha256OfFile(String path) =>
+    Isolate.run(() async => (await sha256.bind(File(path).openRead()).first).toString());
+
+/// 管理离线模型。
+///
+/// 两个目录：
+/// - 中转目录 `<外部文件目录>/models/`：adb 推送、联网下载都先落在这里。这里 adb/USB 能写，不可信。
+/// - 私有目录 `<app 支持目录>/models/`：只有 app 自己能读写。
+///
+/// 启动时按清单逐个处理：私有目录里已有且大小对 → 直接用；否则看中转目录，指纹对上了就
+/// 复制进私有目录、删掉中转的那份；对不上就删掉、不加载。打包进 APK 的（GTCRN、CED）解压时同样核对。
+class ModelManager {
+  /// 上一次处理时被拒的文件（指纹或大小对不上），给设置页和日志用
+  final List<String> rejected = [];
+
+  Future<Directory> _stagingDir() async {
     final ext = await getExternalStorageDirectory();
     final root = ext ?? await getApplicationDocumentsDirectory();
     final dir = Directory(p.join(root.path, 'models'));
@@ -153,146 +139,169 @@ class ModelManager {
     return dir;
   }
 
-  Future<String> get modelsDirPath async => (await _baseDir()).path;
+  Future<Directory> _privateDir() async {
+    final dir = Directory(p.join((await getApplicationSupportDirectory()).path, 'models'));
+    await dir.create(recursive: true);
+    return dir;
+  }
 
-  Future<String?> _ensureBundledAsset(
-    String assetPath,
-    String destPath,
-    int minBytes,
-  ) async {
+  /// adb 推送的目标目录（设置页提示用）
+  Future<String> get modelsDirPath async => (await _stagingDir()).path;
+
+  Future<bool> _matches(File f, ModelEntry m) async =>
+      await f.exists() && await f.length() == m.size && await sha256OfFile(f.path) == m.sha256;
+
+  /// 把一项模型准备到私有目录，成功返回路径
+  Future<String?> _prepare(ModelEntry m, Directory staging, Directory private) async {
+    final dest = File(p.join(private.path, m.path));
+    final staged = File(p.join(staging.path, m.path));
+    // 私有目录只有 app 自己能写：大小对就认（完整校验在放进来时做过）
+    if (await dest.exists() && await dest.length() == m.size) {
+      if (await staged.exists()) await _delete(staged); // 旧版留在中转目录的副本
+      return dest.path;
+    }
+    final tmp = File('${dest.path}.part');
+    await dest.parent.create(recursive: true);
     try {
-      final dest = File(destPath);
-      if (await dest.exists() && (await dest.length()) >= minBytes) {
-        return dest.path;
+      if (m.bundled) {
+        final data = await rootBundle.load(m.asset!);
+        await tmp.writeAsBytes(
+            data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes), flush: true);
+        if (await staged.exists()) await _delete(staged);
+      } else {
+        if (!await staged.exists()) return null;
+        if (!await _matches(staged, m)) {
+          rejected.add(m.path);
+          debugPrint('TeletineModels 拒绝 ${m.path}：和清单的指纹或大小对不上，已删除');
+          await _delete(staged);
+          return null;
+        }
+        await staged.copy(tmp.path);
       }
-      final data = await rootBundle.load(assetPath);
-      final bytes = data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
-      await dest.parent.create(recursive: true);
-      final tmp = File('${dest.path}.part');
-      await tmp.writeAsBytes(bytes, flush: true);
+      // 复制出来的再核一遍，确认写进私有目录的就是清单上的那个文件
+      if (!await _matches(tmp, m)) {
+        rejected.add(m.path);
+        debugPrint('TeletineModels 拒绝 ${m.path}：复制后校验失败');
+        await _delete(tmp);
+        return null;
+      }
       if (await dest.exists()) await dest.delete();
       await tmp.rename(dest.path);
+      if (!m.bundled) await _delete(staged);
+      debugPrint('TeletineModels 已校验 ${m.path}');
       return dest.path;
-    } catch (_) {
+    } catch (e) {
+      debugPrint('TeletineModels ${m.path} 处理失败：$e');
+      await _delete(tmp);
       return null;
     }
   }
 
+  static Future<void> _delete(FileSystemEntity f) async {
+    try {
+      if (await f.exists()) await f.delete(recursive: true);
+    } catch (_) {}
+  }
+
   Future<ModelPaths> resolvePaths() async {
-    final dir = await _baseDir();
-    // 旧版装的是粤语微调版（WSYue-ASR）放在 sense-voice/；官方版就位后清掉，省 228 MB
-    final official = File(p.join(dir.path, kSenseVoiceDir, 'model.int8.onnx'));
-    final legacy = Directory(p.join(dir.path, 'sense-voice'));
-    if (official.existsSync() &&
-        official.lengthSync() >= 100 * 1024 * 1024 &&
-        legacy.existsSync()) {
-      try {
-        legacy.deleteSync(recursive: true);
-      } catch (_) {}
+    final staging = await _stagingDir();
+    final private = await _privateDir();
+    rejected.clear();
+    // 旧版的粤语微调版（sense-voice/）、清单外的 CAM++：一律不用，清掉
+    for (final old in ['sense-voice', 'campplus_zh.onnx']) {
+      await _delete(Directory(p.join(staging.path, old)));
+      await _delete(File(p.join(staging.path, old)));
     }
-    final eres = File(p.join(dir.path, 'eres2net_base_zh.onnx'));
-    final camp = File(p.join(dir.path, 'campplus_zh.onnx'));
-    String? spkPath;
-    String? spkKind;
-    if (eres.existsSync() && eres.lengthSync() >= 20 * 1024 * 1024) {
-      spkPath = eres.path;
-      spkKind = 'eres2net';
-    } else if (camp.existsSync() && camp.lengthSync() >= 10 * 1024 * 1024) {
-      spkPath = camp.path;
-      spkKind = 'campplus';
+    final got = <String, String>{};
+    for (final m in await loadModelManifest()) {
+      final path = await _prepare(m, staging, private);
+      if (path != null) got[m.id] = path;
     }
-    final diar = File(p.join(dir.path, 'pyannote-segmentation-3-0', 'model.onnx'));
-    final diarPath = (diar.existsSync() && diar.lengthSync() >= 4 * 1024 * 1024)
-        ? diar.path
-        : null;
-    final gtcrn = await ensureGtcrnModelFile(dir.path);
-    final cedModel = await _ensureBundledAsset(
-      'assets/models/ced-tiny/model.int8.onnx',
-      p.join(dir.path, 'ced-tiny', 'model.int8.onnx'),
-      2 * 1024 * 1024,
-    );
-    final cedLabels = await _ensureBundledAsset(
-      'assets/models/ced-tiny/class_labels_indices.csv',
-      p.join(dir.path, 'ced-tiny', 'class_labels_indices.csv'),
-      5 * 1024,
-    );
+    String at(String rel) => p.join(private.path, rel);
     return ModelPaths(
-      sileroVad: p.join(dir.path, 'silero_vad.onnx'),
-      senseVoiceModel: p.join(dir.path, kSenseVoiceDir, 'model.int8.onnx'),
-      senseVoiceTokens: p.join(dir.path, kSenseVoiceDir, 'tokens.txt'),
-      speakerModel: spkPath,
-      speakerModelKind: spkKind,
-      diarizationModel: diarPath,
-      denoiserModel: gtcrn,
-      audioTagModel: cedModel,
-      audioTagLabels: cedLabels,
+      sileroVad: got['silero_vad'] ?? at('silero_vad.onnx'),
+      senseVoiceModel: got['sensevoice_model'] ?? at('$kSenseVoiceDir/model.int8.onnx'),
+      senseVoiceTokens: got['sensevoice_tokens'] ?? at('$kSenseVoiceDir/tokens.txt'),
+      speakerModel: got['eres2net'],
+      speakerModelKind: got['eres2net'] == null ? null : 'eres2net',
+      diarizationModel: got['pyannote'],
+      denoiserModel: got['gtcrn'],
+      audioTagModel: got['ced_model'],
+      audioTagLabels: got['ced_labels'],
     );
   }
 
+  /// 联网版（TELETINE_NETWORK）才用：从清单里的官方地址下载到中转目录，再走 resolvePaths 校验。
   Future<ModelPaths> downloadAll({
     required void Function(ModelDownloadProgress progress) onProgress,
     bool includeSpeaker = true,
   }) async {
-    final dir = await _baseDir();
-    for (final spec in _specs) {
-      if (spec.optional && !includeSpeaker) continue;
-      final dest = File(p.join(dir.path, spec.relPath));
-      if (await dest.exists() && (await dest.length()) >= spec.minBytes) {
-        continue;
-      }
-      await dest.parent.create(recursive: true);
-      final tmp = File('${dest.path}.part');
-      Exception? lastErr;
-      var ok = false;
-      for (final url in spec.urls) {
-        try {
-          await _streamDownload(
-            url: url,
-            dest: tmp,
-            minBytes: spec.minBytes,
-            onProgress: (r, t) => onProgress(
-              ModelDownloadProgress(
-                stage: spec.label,
-                receivedBytes: r,
-                totalBytes: t,
-              ),
-            ),
-          );
-          if (await dest.exists()) await dest.delete();
-          await tmp.rename(dest.path);
-          ok = true;
-          break;
-        } catch (e) {
-          lastErr = e is Exception ? e : Exception('$e');
-          if (await tmp.exists()) {
-            try {
-              await tmp.delete();
-            } catch (_) {}
+    final staging = await _stagingDir();
+    final private = await _privateDir();
+    final pending = <ModelEntry>[];
+    for (final m in await loadModelManifest()) {
+      if (m.bundled || (!m.required && !includeSpeaker)) continue;
+      final dest = File(p.join(private.path, m.path));
+      if (await dest.exists() && await dest.length() == m.size) continue;
+      pending.add(m);
+    }
+    // 同一个压缩包只下一次（SenseVoice 的模型和词表在一个包里）
+    final byUrl = <String, List<ModelEntry>>{};
+    for (final m in pending) {
+      byUrl.putIfAbsent(m.url, () => []).add(m);
+    }
+    for (final MapEntry(key: url, value: entries) in byUrl.entries) {
+      final label = entries.map((e) => e.label).join(' + ');
+      try {
+        if (entries.first.member == null) {
+          final dest = File(p.join(staging.path, entries.first.path));
+          await dest.parent.create(recursive: true);
+          await _streamDownload(url: url, dest: dest, label: label, onProgress: onProgress);
+        } else {
+          final tmpDir = await Directory(p.join(staging.path, '.download')).create(recursive: true);
+          final arc = File(p.join(tmpDir.path, p.basename(Uri.parse(url).path)));
+          await _streamDownload(url: url, dest: arc, label: label, onProgress: onProgress);
+          onProgress(ModelDownloadProgress(stage: '解压 $label', receivedBytes: 0, totalBytes: 0));
+          final out = p.join(tmpDir.path, 'x');
+          await extractFileToDisk(arc.path, out);
+          for (final m in entries) {
+            final src = File(p.join(out, m.member!));
+            final dest = File(p.join(staging.path, m.path));
+            await dest.parent.create(recursive: true);
+            if (await src.exists()) await src.rename(dest.path);
           }
+          await _delete(tmpDir);
         }
-      }
-      if (!ok && !spec.optional) {
-        throw lastErr ?? Exception('下载 ${spec.label} 失败');
+      } catch (e) {
+        if (entries.any((m) => m.required)) rethrow;
+        debugPrint('TeletineModels 可选模型 $label 下载失败：$e');
       }
     }
-    return resolvePaths();
+    final paths = await resolvePaths();
+    if (!paths.asrReady) {
+      throw Exception(rejected.isEmpty ? '模型下载不完整' : '下载的模型和清单对不上：${rejected.join('、')}');
+    }
+    return paths;
   }
 
   Future<void> _streamDownload({
     required String url,
     required File dest,
-    required int minBytes,
-    required void Function(int received, int total) onProgress,
+    required String label,
+    required void Function(ModelDownloadProgress progress) onProgress,
   }) async {
+    if (!url.startsWith(_officialPrefix)) throw Exception('拒绝非官方来源：$url');
     final client = http.Client();
+    final tmp = File('${dest.path}.part');
     try {
-      final req = http.Request('GET', Uri.parse(url));
-      final resp = await client.send(req).timeout(const Duration(seconds: 25));
+      final resp = await client
+          .send(http.Request('GET', Uri.parse(url)))
+          .timeout(const Duration(seconds: 25));
       if (resp.statusCode != 200) {
         throw HttpException('HTTP ${resp.statusCode} for $url');
       }
       final total = resp.contentLength ?? 0;
-      final sink = dest.openWrite();
+      final sink = tmp.openWrite();
       var received = 0;
       var lastEmit = 0;
       try {
@@ -301,16 +310,18 @@ class ModelManager {
           received += chunk.length;
           if (received - lastEmit >= 256 * 1024 || received == total) {
             lastEmit = received;
-            onProgress(received, total);
+            onProgress(ModelDownloadProgress(stage: label, receivedBytes: received, totalBytes: total));
           }
         }
         await sink.flush();
       } finally {
         await sink.close();
       }
-      if (received < minBytes) {
-        throw Exception('文件过小 ($received bytes)，可能被拦截');
-      }
+      if (await dest.exists()) await dest.delete();
+      await tmp.rename(dest.path);
+    } catch (_) {
+      await _delete(tmp);
+      rethrow;
     } finally {
       client.close();
     }

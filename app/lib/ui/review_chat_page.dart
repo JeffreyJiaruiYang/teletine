@@ -916,8 +916,7 @@ class _VoiceRefSheetState extends State<_VoiceRefSheet> {
     setState(() => _playingPath = rawPath);
     try {
       await _player.stop();
-      final modelPath = widget.controller.modelPaths?.denoiserModel ??
-          await ensureGtcrnModelFile(widget.controller.modelsDirHint);
+      final modelPath = widget.controller.modelPaths?.denoiserModel;
       final clean = await ensureCleanPlaybackWav(rawPath, modelPath);
       await _player.play(clean, (_) {
         if (mounted) setState(() => _playingPath = null);

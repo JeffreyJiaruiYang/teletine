@@ -13,6 +13,19 @@ void main() {
     expect(m.extractAfterWake('今天天气不错'), isNull);
   });
 
+  test('句子中间的「记下 / 记着」不再算唤醒（12-16、12-17 真实误唤醒）', () {
+    final m = WakeWordMatcher('帮我记一下');
+    expect(m.hasMatch('那推起来就是一共有三段，第一段的时候先记下。'), isFalse);
+    expect(m.hasMatch('监督对他们说，你们都要跌倒了，因为经上记着说，我要击打牧人'), isFalse);
+    expect(m.hasMatch('学生记着帮好进呀，等队长过来下。'), isFalse);
+    // 你自己的说法照样能用
+    expect(m.extractAfterWake('记一下，我今天又给小猫买了好多猫罐罐。'), '我今天又给小猫买了好多猫罐罐。');
+    expect(m.extractAfterWake('嗯，记下明天交电费'), '明天交电费');
+    expect(m.extractAfterWake('我记录一下，就是说以后'), '就是说以后');
+    expect(m.extractAfterWake('那个帮我记着明天交电费'), '明天交电费');
+    expect(m.extractAfterWake('冰冰帮我记录一下，以后检查一下'), '以后检查一下');
+  });
+
   test('WakeWordMatcher supports multi custom wake words and homophones', () {
     final m = WakeWordMatcher('帮我记一下, 小鱼干, 欧米欧米');
     expect(m.extractAfterWake('小鱼干，提醒我喝水'), '提醒我喝水');

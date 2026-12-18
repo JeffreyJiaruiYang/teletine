@@ -17,7 +17,7 @@
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:label="${appLabel}"
         android:usesCleartextTraffic="true"
-        android:name="${applicationName}"
+        android:name=".TeletineApp"
         android:icon="@mipmap/ic_launcher">
         <!-- 通知栏小图标（flutter_foreground_task 通过这个 meta-data 找） -->
         <meta-data android:name="com.coilfish.teletine.notification_icon" android:resource="@drawable/ic_stat_teletine"/>
@@ -42,6 +42,11 @@
         <meta-data
             android:name="flutterEmbedding"
             android:value="2" />
+        <!-- 开发者模式调试入口：要求 DUMP 权限 = 只有 adb shell 能发；app 里没开开发者模式时也不执行 -->
+        <receiver
+            android:name=".DevReceiver"
+            android:exported="true"
+            android:permission="android.permission.DUMP"/>
         <service
             android:name="com.pravera.flutter_foreground_task.service.ForegroundService"
             android:foregroundServiceType="connectedDevice"

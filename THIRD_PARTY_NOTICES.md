@@ -42,14 +42,13 @@ This repository (Teletine Gen-1 **Biscuit / 饼干**) builds upon and depends on
 
 ## 3. On-Device AI Models Downloaded at Runtime (Not Stored in Git)
 
-The Android app (`app/lib/audio/model_manager.dart`) downloads the following models directly to the user's device on first setup:
+The Android app loads the following models. All files come only from the official GitHub releases of `k2-fsa/sherpa-onnx`; the exact download URL, file size and SHA-256 of every file are pinned in `app/assets/model_manifest.json`, and the app refuses to load any file that does not match. `app/tools/fetch_models.py` downloads and verifies them from the same manifest:
 
 | Model | Source | License | Notes |
 |---|---|---|---|
 | **Silero VAD (`silero_vad.onnx`)** | `snakers4/silero-vad` | **MIT** | Voice Activity Detection |
 | **SenseVoiceSmall int8 (`sense-voice-official/model.int8.onnx`)** | Alibaba FunAudioLLM / FunASR (`FunAudioLLM/SenseVoice`, official `iic/SenseVoiceSmall` weights), converted to ONNX int8 by `k2-fsa/sherpa-onnx` (`sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17`) | **FunASR Model Open Source License Agreement v1.1** | Code is MIT; weights follow the model license. Attribution: "SenseVoiceSmall by FunASR/FunAudioLLM", model name retained. A copy of the v1.1 text ships in `app/assets/licenses/FUNASR_MODEL_LICENSE.txt` and is shown in the app's license page. The earlier Cantonese fine-tune (ASLP-lab WSYue-ASR, `…-int8-2025-09-09`) is no longer used. |
 | **3D-Speaker ERes2Net (`eres2net_base_zh.onnx`)** | Alibaba DAMO Academy (`modelscope/3D-Speaker`, `iic/speech_eres2net_base_sv_zh-cn_3dspeaker_16k`, via `sherpa-onnx`) | **Apache-2.0** | Speaker verification (voiceprint), preferred when present |
-| **3D-Speaker CAM++ (`campplus_zh.onnx`)** | Alibaba DAMO Academy (`modelscope/3D-Speaker`) | **Apache-2.0** | Optional speaker verification (voiceprint), fallback |
 | **Pyannote segmentation-3.0 (`pyannote-segmentation-3-0/model.onnx`)** | CNRS / pyannote (`pyannote/segmentation-3.0`, via `sherpa-onnx`) | **MIT** | Optional speaker diarization (who spoke when) |
 
 ---

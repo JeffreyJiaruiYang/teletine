@@ -116,6 +116,9 @@ final RegExp _hallucination = RegExp(
   caseSensitive: false,
 );
 
+/// 句首允许出现的语气词和标点（「嗯，记一下……」「那个，帮我……」）
+const String _leadFiller = r'[\s,，、.。!！嗯啊呃哦噢欸诶哎那好]{0,4}';
+
 const Map<String, String> _wakeHomophones = {
   '帮': '[帮把给]',
   '我': '[我偶哦]',
@@ -156,14 +159,12 @@ class WakeWordMatcher {
         continue;
       }
       if (phrase.contains('帮我记一下') || phrase == '记一下') {
-        _patterns.add(
-          RegExp(
-            phrase.startsWith('帮我')
-                ? r'(?:[帮给把]\s*[我偶]?\s*)?[记寄计纪](?:录)?\s*(?:一\s*)?[下着]'
-                : r'[记寄计纪](?:录)?\s*(?:一\s*)?[下着]',
-            caseSensitive: false,
-          ),
-        );
+        // 句子中间出现的「记下」「记着」不算（「经上记着说」「第一段的时候先记下」都被误唤醒过）：
+        // 要么前面有「帮我 / 给我 / 把我」，要么「记一下 / 记下」在句首（前面最多几个语气词）。
+        if (phrase.startsWith('帮我')) {
+          _patterns.add(RegExp(r'[帮给把]\s*[我偶]\s*[记寄计纪](?:录)?\s*(?:一\s*)?[下着]'));
+        }
+        _patterns.add(RegExp(r'^' + _leadFiller + r'(?:[我偶]\s*)?[记寄计纪](?:录)?\s*(?:一\s*)?下'));
         continue;
       }
       final sb = StringBuffer();
@@ -559,7 +560,9 @@ class _SpeechWorker {
   _ActiveCmd? _cmd;
   double _audioT = 0.0;
   static const double _cmdQuietS = 4.0;
-  static const double _cmdMaxS = 60.0;
+  static const double _cmdMaxS = 30.0;
+  /// 拼起来超过这么长就不当命令（12-17 一段读经被拼成了 5 段、上百字的「命令」）
+  static const int _cmdMaxChars = 150;
 
   // Recent transcript lines for LLM context (time, text, me)
   final ListQueue<(String, String, bool)> _recent = ListQueue();
@@ -1029,8 +1032,8 @@ class _SpeechWorker {
     }
     final (v, activeSecs) = _embedClean(hpSamples);
     if (v == null) {
-      // Short utterance (< 0.65 s): never blindly kill wake commands or follow-ups right after wearer spoke
-      if (forCommand) return (null, true);
+      // 太短（有效语音 < 0.65 s）算不出声纹：只有几秒前刚确认过是你，才当成你。
+      // 命令以前在这里一律放行，别人一句含糊的「……记着……」就能生成条目（12-16 19:18）。
       final recentMe = _lastConfirmedMeAt >= 0 && (_audioT - _lastConfirmedMeAt) <= 8.0;
       return (null, recentMe);
     }
@@ -1585,6 +1588,12 @@ class _SpeechWorker {
       drop = '幻听';
       said = null;
     }
+    if (said != null && !me) {
+      // 唤醒词是别人说的（或电视、视频里的）：当普通的一句记下来，不进命令模式，
+      // 也不震动、不弹「听到了」。只回报一个分数，方便开发者模式里排查。
+      reply.send({'_type': 'wake_rejected', 'score': score});
+      said = null;
+    }
     final isMusicHeavy = event == 'BGM' || event == 'Singing';
     final inCmd = drop == null && said == null && _cmd != null && me && text.isNotEmpty;
 
@@ -1640,9 +1649,15 @@ class _SpeechWorker {
     if (c == null) return;
     final said = c.parts.join('').replaceAll(RegExp(r'^[，,\s]+|[，,\s]+$'), '');
     if (said.length < 2) return;
+    if (said.length > _cmdMaxChars) {
+      reply.send({'_type': 'wake_rejected', 'score': null, 'reason': 'too_long', 'chars': said.length});
+      return;
+    }
     final fullSpk = _concat(c.spkAudio);
     final (score, fullMe) = _checkSpeaker(fullSpk, forCommand: true);
-    final me = fullMe || (c.wakePassedMe && (score == null || score >= speakerThreshold - 0.05));
+    // 唤醒那句已经确认是你（不是你的话根本不会开命令窗口），整段再核一次时放宽 0.05
+    final me = fullMe ||
+        (c.wakePassedMe && (score == null || score >= speakerThreshold - 0.05));
     reply.send({
       '_type': 'command',
       'said': said,

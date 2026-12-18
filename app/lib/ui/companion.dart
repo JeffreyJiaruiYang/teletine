@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../dev_mode.dart';
 import '../theme/paper_theme.dart';
 import 'waveform_painter.dart';
 
