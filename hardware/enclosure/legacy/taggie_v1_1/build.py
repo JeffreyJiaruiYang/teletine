@@ -1,6 +1,6 @@
 """Otolith / Taggie v1.1 non-magnetic pendant. Millimetres. X increases from eye to foot.
 Adapted from v23 XIAO seats, acoustic ports, snap joint and reset mechanism.
-Run python build.py with CadQuery and ../reference/XIAO-nRF52840 v15.step.
+Run python build.py with CadQuery and ../../reference/XIAO-nRF52840 v15.step.
 """
 from collections import Counter
 from pathlib import Path
@@ -10,7 +10,7 @@ import struct
 import cadquery as cq
 
 OUT = Path(__file__).resolve().parent
-REF = OUT.parent / "reference" / "XIAO-nRF52840 v15.step"
+REF = OUT.parent.parent / "reference" / "XIAO-nRF52840 v15.step"
 
 # ============================================================
 # SHELL & MECHANICAL PARAMETERS (mm) - uniform 0.20 mm layers

@@ -19,7 +19,7 @@ from zipfile import ZIP_DEFLATED, ZipFile
 import cadquery as cq
 
 OUT = Path(__file__).resolve().parent
-REF = OUT.parent / "reference" / "XIAO-nRF52840 v15.step"
+REF = OUT.parent.parent / "reference" / "XIAO-nRF52840 v15.step"
 
 # ============================================================
 # SHELL & MECHANICAL PARAMETERS (mm)

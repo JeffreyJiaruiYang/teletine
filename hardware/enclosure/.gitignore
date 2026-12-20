@@ -1,0 +1,6 @@
+# Keep previously tracked design sources visible after archival.
+!legacy/
+legacy/*
+!legacy/magnetic_clip_v13/
+!legacy/taggie_v1/
+!legacy/taggie_v1_1/
